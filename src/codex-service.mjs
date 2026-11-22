@@ -1,3 +1,4 @@
+import { AutoRouter } from './auto-router.mjs';
 import { rootModel, rootEffort, EFFORTS } from './models.mjs';
 import { InputQueueService } from './input-queue-service.mjs';
 import fs from 'node:fs';
@@ -95,7 +96,8 @@ export class CodexService extends EventEmitter {
     this.memory = memory;
     this.toolDetails = new ToolDetailsService({ db, config });
     this.wechatOwnerProjects = new WechatOwnerProjectTools({ config, db, workspace });
-    this.client = new CodexAppServerClient(config);
+    this.autoRouter = new AutoRouter(config, db);
+    this.client = new CodexAppServerClient({...config,autoRouteRoot:this.autoRouter.root});
     this.capacity = new CapacityService({
       db, maxRootTurns: config.portalMaxActiveRootTurns,
       maxExecuteLeases: config.portalMaxExecuteLeases, leaseTtlMs: config.executionLeaseTtlMs,
@@ -551,9 +553,14 @@ export class CodexService extends EventEmitter {
   }
 
   async runTurn({ chat, project, user, prompt, effort, mode = 'execute', emit, inputId = null, workflowLeaseToken = null }) {
+    invariant(chat.workbenchMode !== 'compare',409,'COMPARE_INPUT_REQUIRED','请通过对比入口发送。');
     assertStandardProject(this.db.getProject(project.id));
     invariant(inputId || !this.db.listChatInputs(chat.id).length, 409, 'INPUT_QUEUE_PENDING', '请通过消息队列发送，以保持发送顺序。');
-    const model = rootModel(this.config, chat, user);
+    const auto = chat.workbenchMode === 'auto';
+    if (auto) invariant(this.autoRouter.root && user.status === 'active' && user.role === 'admin' && user.networkAccess &&
+      project.accessKind === 'owner' && chat.userId === user.id && chat.purpose === 'normal' && !chat.taskId,
+      403,'AUTO_UNAVAILABLE','当前对话无法使用逐次路由。');
+    const model = auto ? 'gpt-6.2-sol' : rootModel(this.config, chat, user);
     const text = messageText(prompt);
     invariant(text.length > 0 && text.length <= 100_000, 400, 'INVALID_PROMPT', '消息长度必须为 1–100000 个字符。');
     invariant(TURN_MODES.has(mode), 400, 'INVALID_TURN_MODE', '任务模式必须是 EDIT 或 EXECUTE。');
@@ -578,7 +585,7 @@ export class CodexService extends EventEmitter {
     const userActive = [...this.activeByChat.values()].filter((entry) => entry.user.id === user.id).length;
     const userPending = this.pendingByUser.get(user.id) || 0;
     invariant(userActive + userPending < user.maxConcurrentTurns, 429, 'USER_CONCURRENCY_LIMIT', '已达到该用户的并发任务上限。');
-    const reasoningEffort = chat.fastMode ? 'high' : rootEffort(this.config, chat, user, effort);
+    const reasoningEffort = auto ? 'medium' : chat.fastMode ? 'high' : rootEffort(this.config, chat, user, effort);
     if (chat.taskId) {
       const task = this.db.getTaskForUser(chat.taskId, user.id);
       invariant(task && task.projectId === project.id, 403, 'TASK_FORBIDDEN', '任务不存在或不属于你。');
@@ -701,7 +708,8 @@ export class CodexService extends EventEmitter {
       context.project = project;
       active.user = user;
       active.project = project;
-      active.usageId = this.db.tokenUsage.start({ id: `root:${active.turnRunId}`, user: active.user, projectId: project.id, chatId: chat.id,
+      if (auto) active.closeRoute = this.autoRouter.open(active);
+      else active.usageId = this.db.tokenUsage.start({ id: `root:${active.turnRunId}`, user: active.user, projectId: project.id, chatId: chat.id,
         runId: active.turnRunId, model, effort: reasoningEffort, streamId: threadId });
       this.db.tokenUsage.stream(threadId);
       const result = await this.client.request('turn/start', {
@@ -713,13 +721,13 @@ export class CodexService extends EventEmitter {
         cwd: this.workspace.projectRoot(project),
         model: context.model,
         effort: reasoningEffort,
-        serviceTier: chat.fastMode ? 'fast' : null,
+        serviceTier: !auto && chat.fastMode ? 'fast' : null,
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
       }, this.#controlTimeoutMs());
       active.turnId = result.turn.id;
-      this.db.tokenUsage.bind(active.usageId, threadId, active.turnId);
+      if (active.usageId) this.db.tokenUsage.bind(active.usageId, threadId, active.turnId);
       for (const sample of active.pendingUsage) if (sample.turnId === active.turnId) this.db.tokenUsage.codex(sample, active.usageId);
       active.pendingUsage = [];
       this.db.updateTurnRun(turnRun.id, { codexTurnId: active.turnId });
@@ -735,7 +743,7 @@ export class CodexService extends EventEmitter {
         startBoundaryError = error;
       }
       if (active.interruptRequested || startBoundaryError) {
-        await this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000).catch(() => {});
+        await this.#interruptRoot(active).catch(() => {});
         if (startBoundaryError) throw startBoundaryError;
         const interrupted = new HttpError(409, 'TURN_INTERRUPTED', '任务已在启动期间取消。');
         interrupted.turnStatus = 'interrupted';
@@ -747,7 +755,7 @@ export class CodexService extends EventEmitter {
         active.turnTimer = setTimeout(async () => {
           const error = new HttpError(408, 'TURN_TIMEOUT', 'Codex 任务超过允许时长，已停止并释放容量。');
           try {
-            await this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000);
+            await this.#interruptRoot(active);
             active.interruptFallbackTimer = setTimeout(() => this.#finish(active, error), 15_000);
             active.interruptFallbackTimer.unref?.();
           } catch (interruptError) {
@@ -762,6 +770,19 @@ export class CodexService extends EventEmitter {
     return completion;
   }
 
+  async #interruptRoot(active) {
+    const deadline = Date.now() + 2500;
+    while (!active.completed) {
+      try {
+        return await this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000);
+      } catch (error) {
+        // The native server can issue a turn id just before installing its cancellation token.
+        if (!active.closeRoute || !/no active turn to interrupt/i.test(error.message) || Date.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+  }
+
   async interrupt(chatId) {
     const paused = this.db.pauseChatInputs(chatId);
     if (this.capacity.cancelChat(chatId)) return true;
@@ -774,7 +795,7 @@ export class CodexService extends EventEmitter {
     active.interruptRequested = true;
     for (const controller of active.commandControllers) controller.abort();
     this.#cancelApprovalsForActive(active);
-    if (active.turnId) await this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000);
+    if (active.turnId) await this.#interruptRoot(active);
     return true;
   }
 
@@ -790,7 +811,7 @@ export class CodexService extends EventEmitter {
       this.#cancelApprovalsForActive(active);
     }
     await Promise.allSettled(targets.map((active) => active.turnId
-      ? this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000)
+      ? this.#interruptRoot(active)
       : Promise.resolve()));
     return Math.max(queued, new Set([...pendingChatIds, ...targets.map((active) => active.chat.id)]).size);
   }
@@ -998,7 +1019,7 @@ export class CodexService extends EventEmitter {
         ? `子代理模型必须是 ${this.config.subagentModel}，已阻断 ${item.model}。`
         : `每个主任务最多 ${this.config.maxSubagentsPerRoot} 个子代理。`;
       this.#emit(active, 'security_warning', { message: reason });
-      this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000).catch(() => {});
+      this.#interruptRoot(active).catch(() => {});
     }
   }
 
@@ -1015,7 +1036,7 @@ export class CodexService extends EventEmitter {
     });
     if (violatesCount) {
       this.#emit(active, 'security_warning', { message: `每个主任务最多 ${this.config.maxSubagentsPerRoot} 个子代理。` });
-      this.client.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, 15_000).catch(() => {});
+      this.#interruptRoot(active).catch(() => {});
     }
   }
 
@@ -1059,6 +1080,11 @@ export class CodexService extends EventEmitter {
     }
     if (message.method === 'thread/tokenUsage/updated') {
       const root = this.activeByThread.get(params.threadId), parent = this.parentBySubagent.get(params.threadId);
+      if (root?.closeRoute) {
+        const counts = params.tokenUsage?.total;
+        if (counts) ledger.updateBaseline(params.threadId,counts);
+        return;
+      }
       let callId = ledger.find(params.threadId, params.turnId)?.id;
       if (!callId && root?.usageId && root.turnId === params.turnId) callId = root.usageId;
       const waitingForIdentity = !callId && root?.usageId && !root.turnId;
@@ -1392,6 +1418,7 @@ export class CodexService extends EventEmitter {
     invariant(project && project.accessId === active.project.accessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已撤销。');
     if (this.wechatOwnerProjects.handles(name)) return this.wechatOwnerProjects.call(active, name, args);
     if (name === 'portal_fast_mode') {
+      invariant(active.chat.workbenchMode !== 'auto',409,'AUTO_ACTIVE','Auto 期间保留原 Fast 偏好。');
       invariant(typeof args.enabled === 'boolean', 400, 'INVALID_FAST_MODE', 'enabled 必须是布尔值。');
       this.db.updateChat(active.chat.id, { fastMode: args.enabled ? 1 : 0 });
       return { fastMode: args.enabled, effective: 'next_turn', model: args.enabled ? 'gpt-6-luna' : rootModel(this.config, { ...active.chat, fastMode: false }, user), effort: args.enabled ? 'high' : null, serviceTier: args.enabled ? 'fast' : null };
@@ -1476,6 +1503,11 @@ export class CodexService extends EventEmitter {
   #finish(active, error = null, turn = null) {
     if (active.completed) return;
     active.completed = true;
+    if (active.closeRoute) {
+      let verified = false;
+      try { verified = active.closeRoute(); } catch {}
+      if (!verified && !error) {error = new Error('运行时缺少主模型请求回执。'); turn = null;}
+    }
     if (active.usageId) {
       const missingChild = [...active.subagentThreadIds].some(id => !this.db.db.prepare(
         "SELECT 1 FROM token_usage_calls WHERE run_id=? AND stream_id=? AND kind='subagent'").get(active.turnRunId, id));

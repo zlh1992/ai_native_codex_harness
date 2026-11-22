@@ -131,3 +131,9 @@ Codex 主客户端在 active-root 过滤之前计量 root/子代理和迟到通�
 本地 DSH 在 llm/stream 作用域识别 compaction，逐个实际 /chat/completions HTTP 请求生成独立标识，从经过的原始 SSE usage 提取数值（不存正文）；每个请求的样本替换更新，缺失 usage 不采用框架零值或上下文估算。异常/取消也保留已上报计量，Worker 退出关闭未完成记录并标为不确定。
 
 固定老板微信 /tell 作为原任务的一条新输入。Portal 目标复用 InputQueueService，忙碌时遵循原任务排队与调度策略。桌面目标经老板逐条确认后使用 thread/queue/add；已确认入队的未加载任务可以按原设置 thread/resume。回执区分入队、入队待恢复、投递状态不确定及目标不可用，不能仅凭入队断言执行成功。
+
+## 老板对话运行模式
+
+普通对话持久化 default、compare 或 auto；旧数据默认 default。运行、队列和未完成的对比阻止换模式。对比入口按批次并行分发，允许逐路完成、停止本地等待和显式补跑。普通消息队列拒绝对比对话。隐私项目依照[本地执行契约](10-local-private-projects.md)工作。
+
+Auto 需要专用 app-server 声明 portal-step-router-v1，并由管理员显式启用。Portal 只向当前 root thread 注册本轮收据目录。每次逻辑采样调用在构建执行请求前以 Luna 分类，按 1/Astra、2/Sol、3/Terra 映射重建本步配置。一次相同输入的重试沿用决定。分类器无工具、有三秒预算，错误降级 Sol；被取消的任务终止。执行模型报错进入原有失败或网络重试流程。分类和执行用量按请求分别去重，不与 root 累积用量重复相加。

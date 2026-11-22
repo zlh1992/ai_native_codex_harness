@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { BossComparisons } from './boss-comparisons.mjs';
 import { acceptInstruction, reviewDesktopInstruction } from './wechat-task-instructions.mjs';
 import { answerLibrary, parseLibraryCommand } from './wechat-owner-library.mjs';
 import { ROOT_MODELS, validateModel, validateEffort, defaultEffort, rootEffort, rootModel } from './models.mjs';
@@ -79,6 +80,7 @@ const db = new HarnessDatabase(config);
 db.recoverInterruptedRuntime();
 db.tokenUsage.recover();
 const workspace = new WorkspaceService(config);
+const comparisons = new BossComparisons({db,workspace,config});
 const worktrees = new WorktreeService(config);
 const memory = new UserMemoryService({ config, db });
 const codex = new AgentRuntimeService({ config, db, workspace, memory });
@@ -498,6 +500,51 @@ async function route(req, res) {
   }
 
   let session = requireSession(req);
+  const routeHistory = /^\/api\/chats\/([^/]+)\/routing$/.exec(pathname);
+  if (routeHistory && req.method === 'GET') {
+    requireAdmin(session);
+    const chat = chatFor(session, routeHistory[1]);
+    comparisons.authorize(chat, session.user);
+    sendJson(res,200,{steps:codex.standard.autoRouter.list(chat.id)},config);
+    return;
+  }
+  const compareRoute = /^\/api\/chats\/([^/]+)\/comparisons(?:\/(events)|\/([0-9a-f-]+)\/(stop|retry))?$/.exec(pathname);
+  if (compareRoute) {
+    const [,chatId,events,batch,action] = compareRoute;
+    requireAdmin(session);
+    const authorize = () => {
+      session = refreshSession(session);
+      const chat = chatFor(session,chatId);
+      comparisons.authorize(chat,session.user);
+      return chat;
+    };
+    authorize();
+    if (req.method === 'GET' && events) {
+      sseHeaders(res,config);
+      const notify = () => {
+        try { authorize(); sse(res,'changed',{chatId}); } catch { res.end(); }
+      };
+      const unregister = registerSessionStream(session, () => res.end());
+      comparisons.on(chatId,notify);
+      const heartbeat = setInterval(()=>{try { authorize(); res.write(': keepalive\n\n'); } catch { res.end(); }},10000);
+      res.on('close',()=>{clearInterval(heartbeat);comparisons.off(chatId,notify);unregister();});
+      notify();
+      return;
+    }
+    if (req.method==='GET' && !action) {
+      sendJson(res,200,{batches:comparisons.list(chatId)},config);
+      return;
+    }
+    invariant(req.method==='POST' && !events,405,'METHOD_NOT_ALLOWED','方法不支持。');
+    requireMutation(req,session);
+    const body = await readJson(req,512*1024);
+    const chat = authorize();
+    if (action==='stop') comparisons.stop(chatId,batch);
+    else if (action==='retry') comparisons.retry(chat,session.user,batch,body.target,body.id);
+    else comparisons.start(chat,session.user,body);
+    sendJson(res,202,{id:batch || body.id},config);
+    return;
+  }
   const instruction = /^\/api\/boss\/wechat-instructions\/([0-9a-f-]{36})$/u.exec(pathname);
   if (instruction && ['GET', 'POST'].includes(req.method)) {
     requireAdmin(session);
@@ -524,6 +571,7 @@ async function route(req, res) {
   if (req.method === 'GET' && pathname === '/api/me') {
     const usage = userUsage(session.user.id);
     sendJson(res, 200, {
+      bossModes: session.user.role === 'admin' ? { compare: Boolean(comparisons.modules), auto: Boolean(codex.standard.autoRouter.root) } : null,
       workGraphEnabled: config.workGraphEnabled,
       user: session.user, csrfToken: session.csrfToken, usage,
       model: config.codexModel, models: ROOT_MODELS, defaultEffort: defaultEffort(config, session.user),
@@ -680,6 +728,7 @@ async function route(req, res) {
     requireMutation(req, session);
     let project = ownerProject(projectFor(session, match[1]));
     const checkDeletionBarriers = () => {
+      invariant(!comparisons.projectBusy(project.id),409,'COMPARE_BUSY','请先停止项目中的对比任务。');
       invariant(!db.listProjectAccess(project.id, { activeOnly: true }).some((access) => access.accessKind === 'shared'), 409, 'PROJECT_SHARED', '请先撤销员工授权再删除项目。');
       invariant(!db.runtimeForProject(project.id).busy && !codex.workspaceBusy(project.accessId),
         409, 'PROJECT_BUSY', '项目仍有排队、运行或恢复中的任务，不能删除。');
@@ -912,6 +961,19 @@ async function route(req, res) {
     const patch = {};
     if (body.title !== undefined) patch.title = shortText(body.title, '对话标题', 120);
     if (body.preferredMode !== undefined) patch.preferredMode = turnMode(body.preferredMode);
+    if (body.workbenchMode !== undefined) {
+      requireAdmin(session);
+      comparisons.authorize(chat,session.user);
+      invariant((['default','compare'].includes(body.workbenchMode) || body.workbenchMode==='auto' && codex.standard.autoRouter.root && session.user.networkAccess),409,'MODE_UNAVAILABLE','此模式尚未通过运行时能力验证。');
+      invariant(body.workbenchMode !== 'compare' || (comparisons.modules && session.user.networkAccess),409,'COMPARE_DISABLED','对比执行器未就绪或联网已关闭。');
+      invariant(!codex.chatBusy(chat.id) && !db.listChatInputs(chat.id).length && !comparisons.busy(chat.id),
+        409,'CHAT_RUNNING','当前任务结束后可切换模式。');
+      patch.workbenchMode = body.workbenchMode;
+    }
+    if (body.fastMode !== undefined || body.preferredModel !== undefined || body.preferredEffort !== undefined) {
+      invariant((patch.workbenchMode || chat.workbenchMode) === 'default', 409,
+        'MANAGED_MODEL', '请切回 Default 后调整手工模型偏好。');
+    }
     if (body.fastMode !== undefined) {
       assertStandardProject(db.getProject(chat.projectId));
       invariant(!chat.purpose || chat.purpose === 'normal', 403, 'WORKFLOW_JOB_REQUIRED', '后台对话由调度器管理。');
@@ -943,6 +1005,7 @@ async function route(req, res) {
     invariant(!codex.chatBusy(chat.id), 409, 'CHAT_RUNNING', '请先停止正在运行、排队或恢复中的任务。');
     invariant(!chat.workflowJobId, 409, 'CHAT_HAS_WORKFLOW', '后台工作图对话用于恢复与审核，不可删除。');
     invariant(!db.chatHasSubmission(chat.id), 409, 'CHAT_HAS_SUBMISSION', '该对话包含不可变的任务提交证据，不能删除。');
+    invariant(!comparisons.busy(chat.id),409,'COMPARE_BUSY','请先停止对比任务。');
     try { db.deleteChat(chat.id); } catch (error) { throw new HttpError(409, 'CHAT_DELETE_REJECTED', error.message); }
     audit(req, session, 'chat.delete', 'chat', chat.id);
     sendJson(res, 200, { ok: true }, config);
@@ -1515,11 +1578,14 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal) {
   log('info', `收到 ${signal}，正在关闭`);
   workflowScheduler.stop();
+  const comparisonsStopped = comparisons.shutdown();
   memory.stop();
   codex.stop();
   server.close(async () => {
     await Promise.allSettled([...workflowScheduler.inFlight.values()].map(entry => entry.promise));
+    await comparisonsStopped;
     await codex.local.drain();
+    codex.standard.autoRouter.close();
     db.close(); process.exit(0);
   });
   setTimeout(() => process.exit(1), 5000).unref();

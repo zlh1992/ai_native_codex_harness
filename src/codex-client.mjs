@@ -122,6 +122,7 @@ export class CodexAppServerClient extends EventEmitter {
     // 默认使用项目私有 CODEX_HOME，不回落 ~/.codex：本进程 pin 的 CLI 版本会按自己的
     // client_version 重写 models_cache.json，共用桌面 Codex 的家目录会污染其模型元数据。
     childEnv.CODEX_HOME ||= this.config.codexHome || path.join(childEnv.HOME, '.codex');
+    if (!this.config.searchOnly && this.config.autoRouteRoot) childEnv.PORTAL_ROUTE_DIR = this.config.autoRouteRoot;
     let binary = this.config.codexBin;
     let spawnArgs = args;
     if (!this.config.searchOnly) bootstrapPrivateCodexHome(childEnv.CODEX_HOME, childEnv.HOME);

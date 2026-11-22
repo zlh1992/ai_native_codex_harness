@@ -1,3 +1,4 @@
+import { initBossModes } from './boss-modes.js';
 import { WorkGraphUI } from './work-graph.js';
 import { KanbanBoard, taskColumns, taskColumn } from './kanban.js';
 import { SelectionClock, readView, viewUrl, safeReturnTo, defaultPage, loginPage } from './navigation.js';
@@ -30,6 +31,7 @@ const taskClock = new SelectionClock();
 const routeClock = new SelectionClock();
 const fileClock = new SelectionClock();
 const sessionClient = createSessionClient({ getCsrf: () => state.csrf, onExpired: showLogin });
+const bossModes = initBossModes({state,api,toast,selectProject,selectChat,loadProjects,loadChats,refreshModels:updateModelSelect});
 const sessionChanges = watchSession(bootstrap);
 let checkingSession = false;
 let taskBoard;
@@ -197,6 +199,7 @@ async function restoreSession() {
   }
   if (state.me?.id === data.user.id) { state.csrf = data.csrfToken; showApp(); return; }
   if (state.me) clearPrivateState();
+  state.bossModes = data.bossModes;
   state.me = data.user;
   state.csrf = data.csrfToken;
   if (data.user.role === 'user' && bossWorkbench) { location.replace('/employee'); return; }
@@ -571,6 +574,7 @@ function selectedChatRunning() {
 }
 
 function setComposer(enabled) {
+  if (typeof bossModes !== 'undefined') bossModes.update();
   updateModelSelect();
   const flow = taskConversationState(state.selectedTask, state.selectedChat);
   const usable = enabled && Boolean(state.selectedChat)
@@ -579,7 +583,7 @@ function setComposer(enabled) {
   $('#prompt-input').disabled = !usable;
   $('#send-button').disabled = !usable || state.queueSending || Boolean(state.modelSaving);
   $('#send-button').setAttribute('aria-label', selectedChatRunning() ? '加入消息队列' : '发送消息');
-  $('#prompt-input').placeholder = selectedChatRunning() ? '继续输入，发送后排队…' : state.selectedProject?.projectType === 'local_private' ? '告诉本地 Qwen 你想完成什么…' : '告诉 Codex 你想构建什么…';
+  $('#prompt-input').placeholder = selectedChatRunning() ? '继续输入，发送后排队…' : state.selectedProject?.projectType === 'local_private' ? '告诉本地 Qwen 你想完成什么…' : state.selectedChat?.workbenchMode === 'compare' ? '输入要同时发送给所选助手的问题…' : '告诉 Codex 你想构建什么…';
   renderInputQueue();
   $('#stop-turn').classList.toggle('hidden', !selectedChatRunning());
   $('#composer-context').textContent = state.selectedChat
@@ -1502,7 +1506,7 @@ $('#new-chat').addEventListener('click', () => {
 
 $('#composer').addEventListener('submit', (event) => {
   event.preventDefault();
-  void submitQueuedInput().catch((error) => toast(error.message, 'error'));
+  void (state.selectedChat?.workbenchMode==='compare' ? bossModes.send() : submitQueuedInput()).catch((error) => toast(error.message, 'error'));
 });
 $('#input-queue').addEventListener('click', async (event) => {
   const button = event.target.closest('[data-queue-action]');

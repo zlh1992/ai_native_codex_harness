@@ -141,3 +141,9 @@ submission 的 chat/run 外键使用 `ON DELETE SET NULL`，同时保存不可�
 微信指令的事件登记、请求摘要及 Portal 的 chat_inputs 或桌面私有待审记录在同一事务中提交。按事件 ID 重投不重复生成输入。桌面确认用 CAS 在发送前清理待审正文并保留不确定状态；原生确认后转为已入队或待恢复。进程丢失回执时不自动重复提交。
 
 Fast 和项目归档分别通过幂等 ADD COLUMN 增加 chats.fast_mode 与 projects.archived，旧行均默认为 0；迁移不改变旧模型偏好、历史、ACL 或密码。回退旧代码可以保留这两个附加字段，但旧界面不会展示归档或启用 Fast；永久删除的数据无法通过代码回退恢复，必须依赖删除前备份。
+
+## 对比批次与 Auto 收据
+
+compare_batches 将幂等键绑定到对话、目标、有序材料清单和问题摘要。私有 SQLite 输入快照由批次号引用。compare_attempts 每次补跑另建记录，重启后遗留运行标记转为 uncertain，恢复操作不外发。聊天级 SSE 仅传变更提示，浏览器在同一鉴权域读取答案。
+
+Auto 使用每实例独立私有目录，按原生 thread 写入结构化回执，由 Portal 按 run 和请求 ID 导入 auto_decisions 与用量账本。服务器恢复时导入遗留回执，旧实例的注册不会激活新请求。业务数据随对话清理，用量按现有账本保留。

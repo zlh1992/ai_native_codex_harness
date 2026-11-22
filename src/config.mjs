@@ -35,6 +35,8 @@ export function loadConfig(env = process.env) {
     '普通项目和微信渠道必须使用 ChatGPT 官方 Codex 地址。');
   return Object.freeze({
     rootDir: ROOT_DIR,
+    autoEnabled: bool(env.PORTAL_AUTO_ENABLED, false),
+    panelizeRoot: env.PANELIZE_LOCAL_DIR || null,
     localQwenEnabled: bool(env.LOCAL_QWEN_ENABLED, false),
     localQwenBaseUrl: localModelUrl(env.LOCAL_QWEN_BASE_URL),
     // The adapter accepts the configured local OpenAI-compatible Qwen model.

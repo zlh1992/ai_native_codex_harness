@@ -156,3 +156,9 @@ reviewer root 必须在当前 turn 读取固定上下文，方可提交审核意
 项目归档 POST /api/projects/:id/archive 校验有效 project access 和 CSRF/Origin。永久删除 DELETE /api/projects/:id?permanent=1 除 owner/admin、全部既有生命周期屏障外，要求 x-confirm-project-id 与当前项目一致；仅清除本次移动到受控 trash 的目录，不遍历其他回收站。
 
 portal_fast_mode dynamic tool 绑定 active 用户、access 与 chat，只可更新后续偏好，不能指定任意模型/thread/cwd。HTTP PATCH fastMode 通过相同私有 chat ACL。
+
+## 老板对比与路由
+
+对比批次和逐次路由仅向 active 老板本人持有的普通项目独立对话开放。新投递还需老板拥有联网权限。服务端在读取材料、重试和 SSE 订阅时核验身份、项目类型与 access。隐私入口打开另一隐私项目。员工、共享访问、任务对话及隐私项目不能通过这些 API 把正文发给外部助手。
+
+四路对比外发范围是本条问题和逐个选中的普通项目 UTF-8 文本。固定执行器、目标和 SHA-256 由服务端管理。凭据留在宿主或对应执行器，MiniMax/DeepSeek 有各自的 Seatbelt 临时目录，Codex 使用专用 HOME、空只读项目及禁网的本地工具，豆包沿用绑定的浏览器。批次正文和回答属于鉴权私有业务数据。审计及原生路由回执只保存元数据。

@@ -1,5 +1,7 @@
 # 实施报告索引
 
+- [2026-11-23 老板四模式、原生逐步路由与速度对照](2026-11-23-boss-modes.md)
+
 - [2026-11-23 team_member 合并微信任务控制分支](2026-11-23-team-member-wechat-merge.md)
 
 - [2026-11-19 老板微信任务控制分支提交](2026-11-19-wechat-branch-publication.md)

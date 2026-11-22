@@ -60,6 +60,13 @@ test('private project HTTP ACL, scoped memory, manual approval and queue work wi
   await json(worker, '/api/projects', { name: 'denied', projectType: 'local_private' }, 403);
   const { project } = await json(boss, '/api/projects', { name: 'Local private test', projectType: 'local_private' }, 201);
   assert.equal(project.projectType, 'local_private');
+  const boundaryChat=(await json(boss,`/api/projects/${project.id}/chats`,{title:'Mode boundary'},201)).chat;
+  for (const mode of ['auto','compare']) await json(boss,'/api/chats/'+boundaryChat.id,{workbenchMode:mode},403,'PATCH');
+  for (const suffix of ['/comparisons','/routing']) {
+    await json(boss,'/api/chats/'+boundaryChat.id+suffix,undefined,403);
+    await json(worker,'/api/chats/'+boundaryChat.id+suffix,undefined,403);
+  }
+  await json(boss,'/api/chats/'+boundaryChat.id+'/comparisons',{},403);
   await json(boss, `/api/projects/${project.id}`, { projectType: 'standard' }, 409, 'PATCH');
   await json(boss, `/api/admin/projects/${project.id}/shares`, { userId: employee.id, scope: 'files_only' }, 403);
   await json(boss, `/api/projects/${project.id}/work-graphs/generate`, { prompt: 'Denied private graph' }, 403);

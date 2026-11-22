@@ -49,6 +49,10 @@ export class TokenUsageLedger {
   stream(id, fresh = false) {
     this.sql.prepare('INSERT OR IGNORE INTO token_usage_streams VALUES(?,?)').run(id, fresh ? JSON.stringify(zero()) : null);
   }
+  updateBaseline(id, usage) {
+    const counts = normalizeUsage(usage);
+    if (counts) this.sql.prepare('UPDATE token_usage_streams SET counts_json=? WHERE id=?').run(JSON.stringify(counts),id);
+  }
   bind(id, streamId, turnId) {
     if (!turnId) return;
     this.sql.prepare('UPDATE token_usage_calls SET stream_id=?,native_turn_id=? WHERE id=? AND (native_turn_id IS NULL OR native_turn_id=?)').run(streamId, turnId, id, turnId);

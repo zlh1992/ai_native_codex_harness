@@ -358,6 +358,24 @@ export class HarnessDatabase {
     this.#ensureColumn('chats', 'use_memory', 'INTEGER NOT NULL DEFAULT 1');
     this.#ensureColumn('chats', 'save_memory', 'INTEGER NOT NULL DEFAULT 1');
     this.#ensureColumn('chats', 'memory_context_reset_at', 'TEXT');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS auto_decisions (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES turn_runs(id) ON DELETE CASCADE,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, metadata TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS auto_chat ON auto_decisions(chat_id);
+      CREATE TABLE IF NOT EXISTS compare_batches (
+        id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL, question TEXT NOT NULL, paths TEXT NOT NULL, input TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS compare_chat ON compare_batches(chat_id);
+      CREATE TABLE IF NOT EXISTS compare_attempts (
+        id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES compare_batches(id) ON DELETE CASCADE,
+        target TEXT NOT NULL, requested TEXT, status TEXT NOT NULL, answer TEXT, actual TEXT, source TEXT,
+        started INTEGER NOT NULL, finished INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS compare_batch ON compare_attempts(batch_id);
+    `);
+    this.#ensureColumn('chats', 'workbench_mode', "TEXT NOT NULL DEFAULT 'default'");
     this.#ensureColumn('chats', 'fast_mode', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('chats', 'preferred_mode', "TEXT NOT NULL DEFAULT 'execute' CHECK(preferred_mode IN ('edit','execute'))");
@@ -821,7 +839,7 @@ export class HarnessDatabase {
       codexThreadId: row.codex_thread_id, status: row.status,
       purpose: row.purpose || 'normal', workflowJobId: row.workflow_job_id || null,
       preferredMode: row.preferred_mode || 'execute',
-      fastMode: Boolean(row.fast_mode),
+      workbenchMode: row.workbench_mode, fastMode: Boolean(row.fast_mode),
       preferredModel: row.preferred_model || null,
       preferredEffort: row.preferred_effort || null,
       controlMode: row.control_mode || 'manual', localSessionId: row.local_session_id || null,
@@ -861,7 +879,7 @@ export class HarnessDatabase {
     for (const [key, column] of [
       ['title', 'title'], ['codexThreadId', 'codex_thread_id'], ['status', 'status'],
       ['taskId', 'task_id'], ['taskVersion', 'task_version'], ['threadState', 'thread_state'],
-      ['fastMode', 'fast_mode'],
+      ['fastMode', 'fast_mode'], ['workbenchMode', 'workbench_mode'],
       ['threadError', 'thread_error'], ['preferredMode', 'preferred_mode'], ['preferredModel', 'preferred_model'], ['preferredEffort', 'preferred_effort'],
       ['controlMode', 'control_mode'], ['localSessionId', 'local_session_id'],
       ['useMemory', 'use_memory'], ['saveMemory', 'save_memory'],

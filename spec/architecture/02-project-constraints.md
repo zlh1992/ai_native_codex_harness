@@ -16,6 +16,8 @@
 - **PRD-009**：project_type 创建后不可变。local_private 只由活动老板本人创建、访问；禁止员工授权、分享、工作图/task/规划审核及 Codex thread 绑定。不得转换旧项目或隐式回退 Codex。完整契约见 [本地隐私项目](10-local-private-projects.md)。
 - **PRD-010**：老板微信 `weichat-project` 是固定消息归属和只读项目入口。只有该项目内存在 active 微信 binding 的老板 chat 可列出、读取和搜索当前老板本人拥有的 standard 项目；员工自有项目、仅 shared access、local_private、本机未纳管目录以及跨项目写入/命令必须拒绝。
 
+- **PRD-011**：老板本人普通独立对话可选择 Default、逐次路由或显式多方对比。仅当前问题及授权文本快照可发给勾选的对比方。隐私模式打开独立本机项目，local_private 禁止使用多方对比和云端模型分类。
+
 ## 运行平台约束
 
 - **RUN-001**：支持平台是 macOS；命令隔离依赖 `sandbox-exec`/Seatbelt。Node.js 必须为 22.13 或更高。

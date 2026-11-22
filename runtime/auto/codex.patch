@@ -1,0 +1,137 @@
+--- a/cli/src/main.rs
++++ b/cli/src/main.rs
+@@ -1064,0 +1065,6 @@
++    if std::env::args_os().nth(1).as_deref()
++        == Some(std::ffi::OsStr::new("--portal-router-version"))
++    {
++        println!("portal-step-router-v1");
++        return Ok(());
++    }
+--- a/core/src/session/mod.rs
++++ b/core/src/session/mod.rs
+@@ -234,0 +235 @@
++mod portal_route;
+--- a/core/src/session/turn.rs
++++ b/core/src/session/turn.rs
+@@ -1353,10 +1353,3 @@
+-    let tool_runtime = ToolCallRuntime::new(
+-        Arc::clone(&sess),
+-        Arc::clone(&step_context),
+-        Arc::clone(&turn_diff_tracker),
+-    );
+-    let _code_mode_worker = sess.services.code_mode_service.start_turn_worker(
+-        &sess,
+-        Arc::clone(&step_context),
+-        Arc::clone(&turn_diff_tracker),
+-    );
++    let receipt = super::portal_route::receipt_path(&sess);
++    let mut routed_step: Option<(Vec<ResponseItem>, Arc<StepContext>)> = None;
++    let mut runtime = None;
+@@ -1382,0 +1376,54 @@
++        let step_context = if let Some(path) = &receipt {
++            if routed_step
++                .as_ref()
++                .is_none_or(|(previous, _)| previous != &prompt_input)
++            {
++                let material = super::portal_route::context(&prompt_input);
++                let model = super::portal_route::choose(
++                    &sess,
++                    &step_context,
++                    &material,
++                    responses_metadata,
++                    &cancellation_token,
++                    path,
++                )
++                .await?;
++                if routed_step
++                    .as_ref()
++                    .is_some_and(|(_, previous)| previous.model_info.slug != model)
++                    || turn_context.model_info.slug != model
++                {
++                    *client_session = sess.services.model_client.new_session();
++                }
++                let mut next = turn_context
++                    .with_model(model.into(), &sess.services.models_manager)
++                    .await;
++                next.reasoning_effort =
++                    Some(codex_protocol::openai_models::ReasoningEffort::Medium);
++                let step = sess
++                    .capture_step_context(Arc::new(next), &cancellation_token)
++                    .await?;
++                routed_step = Some((prompt_input.clone(), step));
++            }
++            Arc::clone(&routed_step.as_ref().expect("classified").1)
++        } else {
++            Arc::clone(&step_context)
++        };
++        if runtime
++            .as_ref()
++            .is_none_or(|(previous, _, _)| !Arc::ptr_eq(previous, &step_context))
++        {
++            drop(runtime.take());
++            let worker = sess.services.code_mode_service.start_turn_worker(
++                &sess,
++                Arc::clone(&step_context),
++                Arc::clone(&turn_diff_tracker),
++            );
++            let tools = ToolCallRuntime::new(
++                Arc::clone(&sess),
++                Arc::clone(&step_context),
++                Arc::clone(&turn_diff_tracker),
++            );
++            runtime = Some((Arc::clone(&step_context), tools, worker));
++        }
++        let (_, tool_runtime, _) = runtime.as_ref().expect("sampling runtime");
+@@ -1387,0 +1435 @@
++        let attempt_start = std::time::Instant::now();
+@@ -1404,9 +1452,12 @@
+-            Err(err) => match err.details() {
+-                CodexErrorDetails::ContextWindowExceeded => {
+-                    sess.set_total_tokens_full(&turn_context).await;
+-                    return Err(err);
+-                }
+-                CodexErrorDetails::UsageLimitReached(e) => {
+-                    let rate_limits = e.rate_limits.clone();
+-                    if let Some(rate_limits) = rate_limits {
+-                        sess.update_rate_limits(&turn_context, *rate_limits).await;
++            Err(err) => {
++                if let Some(path) = &receipt {
++                    super::portal_route::record(
++                        path,
++                        serde_json::json!({"kind":"execution","id":uuid::Uuid::new_v4(),
++                       "model":step_context.model_info.slug,"failed":true,"ms":attempt_start.elapsed().as_millis()}),
++                    )?;
++                }
++                match err.details() {
++                    CodexErrorDetails::ContextWindowExceeded => {
++                        sess.set_total_tokens_full(&turn_context).await;
++                        return Err(err);
+@@ -1414,4 +1465,10 @@
+-                    return Err(err);
+-                }
+-                _ => err,
+-            },
++                    CodexErrorDetails::UsageLimitReached(e) => {
++                        let rate_limits = e.rate_limits.clone();
++                        if let Some(rate_limits) = rate_limits {
++                            sess.update_rate_limits(&turn_context, *rate_limits).await;
++                        }
++                        return Err(err);
++                    }
++                    _ => err,
++                }
++            }
+@@ -2203,0 +2261,3 @@
++    let route_path = super::portal_route::receipt_path(&sess);
++    let mut reported_model = None;
++    let request_start = std::time::Instant::now();
+@@ -2484,0 +2545 @@
++                reported_model = Some(server_model.clone());
+@@ -2543,0 +2605,7 @@
++                if let Some(path) = &route_path {
++                    super::portal_route::record(
++                        path,
++                        serde_json::json!({"kind":"execution","id":response_id,"model":step_context.model_info.slug,
++                        "actual":reported_model,"ms":request_start.elapsed().as_millis(),"usage":token_usage}),
++                    )?;
++                }

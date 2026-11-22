@@ -2,5 +2,11 @@
   "codexCli": "0.150.0-alpha.8",
   "generatedBy": "codex app-server generate-ts --out protocol/generated",
   "generatedAt": "2026-09-05",
-  "contract": "v2"
+  "contract": "v2",
+  "portalRouter": {
+    "capability": "portal-step-router-v1",
+    "upstreamCommit": "fcbdb57851be70192fd0c21faa9e529146e93ff1",
+    "wireProtocol": "unchanged",
+    "receiptFormat": 1
+  }
 }

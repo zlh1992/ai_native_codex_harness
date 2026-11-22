@@ -22,6 +22,7 @@ export class InputQueueService {
   policy(chatId) {
     const chat = this.db.getChat(chatId);
     invariant(!chat?.purpose || chat.purpose === 'normal', 403, 'WORKFLOW_JOB_REQUIRED', '后台规划与验收对话由工作图调度器管理。');
+    invariant(chat?.workbenchMode !== 'compare',409,'COMPARE_INPUT_REQUIRED','此对话请使用对比入口。');
     const user = chat && this.db.getUserById(chat.userId);
     invariant(user?.status === 'active', 403, 'USER_DISABLED', '账号不可用。');
     const project = this.db.getProjectForUser(chat.projectId, user.id);

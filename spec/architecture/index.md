@@ -36,6 +36,8 @@
 11. 上述共享、Codex 执行及项目内自动放行默认描述普通项目。不可变 local_private 项目只走本地 DSH 适配的回环 OpenAI-compatible 模型（当前为 Qwen）、永不分享，默认人工确认；唯一云端例外为按策略提交的独立搜索词，详见第 10 章。
 12. 微信渠道只作为 transport relay 接入 Portal；渠道身份和消息固定到老板的标准 `weichat-project` 及其内部 chat。仅该 active binding 的老板 chat 可通过 Portal 只读工具列出、读取和搜索老板本人拥有的其他 standard 项目；二维码不授予员工项目、local_private、本机未纳管目录、任意 cwd 或跨项目写入能力。消息记录由 Portal 持久化。
 
+老板普通独立对话的 Default、Auto、并发对比及隐私项目跳转遵循[执行策略](05-execution-concurrency-and-lifecycle.md)与[数据外发边界](04-security-and-trust-boundaries.md)。
+
 ## 变更规则
 
 - 修改代码、测试、协议、脚本、配置或文档前，先阅读本索引和相关专题。

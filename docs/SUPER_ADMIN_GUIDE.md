@@ -92,3 +92,16 @@ npm run gate
 老板本地入口为 [老板登录](http://127.0.0.1:4310/boss/login)，员工为 [员工登录](http://127.0.0.1:4310/employee)。公网在同一 HTTPS 域名后分别加 `/boss/login`、`/employee`；`PUBLIC_ORIGIN` 仍只配置 origin，不含这些路径。老板登录后进入 `/boss`，自己的项目工作台位于 `/boss/workbench`。
 
 新 share 会把老板在该项目已有的所有对话与文件一并分享。每名员工获得独立 Git worktree 与独立 Codex 对话副本，可以直接从历史继续；后续员工和老板的聊天相互独立，文件也不会自动写回，任务验收交付仍通过 submission。分享要求老板工作区空闲；任何对话 fork 失败则整次授权失败，可排查后重试。恢复保留的旧授权会继续使用员工原有对话，不重新复制或覆盖；升级前已有的 active 授权不会被自动补发历史。
+
+## 在老板对话里选择运行模式
+
+进入自己的普通项目，打开一个独立对话，在输入框旁选择运行模式。Default 沿用手选模型、推理强度与 Fast。Auto 隐藏这些控件，在「智能路由轨迹」按步骤列出分类、实际请求和耗时。隐私模式可选择或创建本机项目，原对话草稿随原项目保留。隐私项目的云搜索策略见[隐私项目说明](LOCAL_PRIVATE_PROJECTS.md)。
+
+并发对比可勾选 DeepSeek、MiniMax、豆包和 Codex；输入框下逐行填入要发送的普通项目文本相对路径。四个助手看到同一份快照，合计最多 120,000 字节。刷新后仍可查阅已返回的原答。若豆包一直运行，可打开该批次新建的豆包标签页查看生成状态；“投递状态不确定”允许手工补跑，可能在供应商处产生第二次请求。停止仅能停止本地等待及尚在运行的本地子进程。
+
+### 启用与回滚
+
+- 并发对比需要在服务宿主配置 `PANELIZE_LOCAL_DIR` 指向 c7d42e905cc5011bba164368b2839e58b1128117 版 panelize_local 的根目录。按该项目原有方式配置两家服务凭据、Codex 订阅登录、Chrome 扩展及 Native Messaging。关注运行模式里的执行器可用状态，逐路投递结果以真实回执为准。
+- Auto 需要 macOS、仓库固定 Rust 工具链、在 PATH 内的 cargo 和用于编译 Codex 的开发工具。从仓库根目录运行 `bin/build-auto-runtime.sh`。默认产物路径为 `.tools/portal-router/bin/codex`。将 `CODEX_BIN` 指向产物的绝对路径，设 `PORTAL_AUTO_ENABLED=true` 后按现有服务流程重启。旧运行时自动禁用 Auto。订阅账号需要实际支持四个请求模型。
+- 用 `node runtime/auto/test-router.mjs "$CODEX_BIN"` 对编译产物执行不消耗订阅的请求级回归。`node bin/benchmark-auto.mjs "$CODEX_BIN"` 使用真实订阅运行 30 份合成任务的三组对照，只输出测量元数据。
+- 对比和 Auto 分别通过清空 `PANELIZE_LOCAL_DIR`、设 `PORTAL_AUTO_ENABLED=false` 关闭。恢复原 CODEX_BIN 后重启即可使用原运行时。关闭功能前先结束运行中的任务。历史批次仍可在原会话查看，普通对话可切回 Default。

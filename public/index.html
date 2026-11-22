@@ -133,9 +133,19 @@
             <details id="memory-ref-panel" class="insight-card hidden"><summary>本轮引用</summary><div></div></details>
           </div>
         </details>
+        <details id="route-board" hidden><summary>智能路由轨迹</summary><ol></ol></details>
+        <div id="compare-board" aria-live="polite" hidden></div>
         <form id="composer" class="composer">
           <section id="task-flow-notice" class="task-flow-notice" aria-label="当前任务进度" hidden></section>
           <section id="input-queue" class="input-queue hidden" aria-label="待发送消息"></section>
+          <label class="boss-mode" hidden>运行模式 <select id="boss-mode"><option value="default">Default</option><option value="auto" disabled>Auto · 智能路由（未就绪）</option><option value="privacy">隐私 · 本机推理</option><option value="compare">并发对比</option></select></label>
+          <fieldset id="compare-options" hidden><legend>接收本条问题与所选材料的助手</legend>
+            <label><input type="checkbox" value="deepseek" checked>DeepSeek</label>
+            <label><input type="checkbox" value="minimax" checked>MiniMax</label>
+            <label><input type="checkbox" value="doubao" checked>豆包</label>
+            <label><input type="checkbox" value="codex" checked>Codex</label>
+            <label>普通项目材料（每行一个相对路径，可留空）<textarea id="compare-paths" rows="1"></textarea></label>
+          </fieldset>
           <textarea id="prompt-input" rows="1" maxlength="100000" placeholder="告诉 Codex 你想构建什么…" disabled></textarea>
           <button id="send-button" class="send-button" type="submit" disabled>↑</button>
           <div class="composer-foot"><span id="composer-context">选择一个对话后即可开始</span><span>⌘ Enter 发送</span></div>
@@ -238,6 +248,7 @@
       <div class="dialog-actions"><button class="secondary" value="cancel" formnovalidate>返回</button><button id="queue-edit-save" class="primary" value="save">保存修改</button></div>
     </form>
   </dialog>
+<dialog id="mode-project-dialog"><form method="dialog"><label>选择项目<select id="mode-project"></select></label><button>取消</button><button type="button" id="mode-project-open">打开项目</button></form></dialog>
 <dialog id="password-dialog">
   <form id="password-form">
     <h2>修改登录密码</h2>
