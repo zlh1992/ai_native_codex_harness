@@ -1,7 +1,7 @@
 import { invariant } from './errors.mjs';
 
 const MODES = new Set(['edit', 'execute']);
-const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+import { EFFORTS, rootEffort } from './models.mjs';
 
 // Private message content lives in chat_inputs/messages, never in audit or the event journal.
 export class InputQueueService {
@@ -13,14 +13,15 @@ export class InputQueueService {
     this.timer.unref?.();
   }
   stop() { clearInterval(this.timer); this.timer = null; }
-  pauseAll(reason) {
+  pauseAll(reason, predicate = () => true) {
     for (const row of this.db.db.prepare("SELECT DISTINCT chat_id FROM chat_inputs WHERE status='queued'").all()) {
-      this.db.pauseChatInputs(row.chat_id, reason);
+      if (predicate(row.chat_id)) this.db.pauseChatInputs(row.chat_id, reason);
     }
   }
 
   policy(chatId) {
     const chat = this.db.getChat(chatId);
+    invariant(!chat?.purpose || chat.purpose === 'normal', 403, 'WORKFLOW_JOB_REQUIRED', '后台规划与验收对话由工作图调度器管理。');
     const user = chat && this.db.getUserById(chat.userId);
     invariant(user?.status === 'active', 403, 'USER_DISABLED', '账号不可用。');
     const project = this.db.getProjectForUser(chat.projectId, user.id);
@@ -30,6 +31,7 @@ export class InputQueueService {
     if (chat.taskId) {
       const task = this.db.getTaskForUser(chat.taskId, user.id);
       invariant(task && task.version === chat.taskVersion && ['active', 'rework'].includes(task.status), 409, 'TASK_STALE', '任务已提交或版本已变化。');
+      this.codex.workGraphRuntime?.assertContext({ chat });
     }
     return { chat, user, project };
   }
@@ -41,13 +43,13 @@ export class InputQueueService {
   }
 
   enqueue(chatId, { id, prompt, mode, effort }) {
-    const { chat } = this.policy(chatId);
+    const { chat, user } = this.policy(chatId);
     invariant(typeof id === 'string' && /^[a-zA-Z0-9-]{16,80}$/.test(id), 400, 'INVALID_INPUT_ID', '消息标识无效。');
     const existing = this.db.getChatInput(chatId, id);
     if (existing) return existing; // Retrying an acknowledged or cancelled input cannot send it twice.
     prompt = this.text(prompt);
     mode ||= chat.preferredMode || 'execute';
-    effort ||= this.codex.config.codexReasoningEffort;
+    effort = rootEffort(this.codex.config, chat, user, effort);
     invariant(MODES.has(mode) && EFFORTS.has(effort), 400, 'INVALID_INPUT_OPTIONS', '消息模式或推理强度无效。');
     const pending = this.db.listChatInputs(chatId);
     invariant(pending.length < 50 && pending.reduce((sum, input) => sum + input.prompt.length, prompt.length) <= 1_000_000,
@@ -95,7 +97,7 @@ export class InputQueueService {
     const claimed = this.db.changeChatInput(chatId, id, revision, { status: 'steering', turnRunId: active.turnRunId });
     this.inFlight.add(chatId);
     try {
-      const response = await this.codex.client.request('turn/steer', {
+      const response = this.codex.steerInput ? await this.codex.steerInput(active, input) : await this.codex.client.request('turn/steer', {
         threadId: active.threadId, expectedTurnId: active.turnId, clientUserMessageId: id,
         input: [{ type: 'text', text: input.prompt, text_elements: [] }],
       }, 15_000);
@@ -121,9 +123,10 @@ export class InputQueueService {
   }
 
   pump() {
-    if (!this.codex.skillsReady || !this.codex.client.started) return;
+    if (!this.codex.isReady && (!this.codex.skillsReady || !this.codex.client.started)) return;
     const chats = this.db.db.prepare("SELECT DISTINCT chat_id FROM chat_inputs WHERE status='queued'").all();
     for (const { chat_id: chatId } of chats) {
+      if (this.codex.isReady && !this.codex.isReady(chatId)) continue;
       if (this.inFlight.has(chatId) || this.codex.activeByChat.has(chatId) || this.codex.pendingChats.has(chatId)) continue;
       const runtime = this.db.runtimeForChat(chatId);
       if (runtime.turnBusy || runtime.approvalBusy || runtime.leaseBusy) continue;

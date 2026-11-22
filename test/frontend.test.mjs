@@ -1,11 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { graphLayout, WorkGraphUI } from '../public/work-graph.js';
 
 const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const boss = fs.readFileSync(new URL('../public/boss.js', import.meta.url), 'utf8');
 const styles = fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+const workGraph = fs.readFileSync(new URL('../public/work-graph.js', import.meta.url), 'utf8');
+
+test('delivery drawer exposes multi-upload, confined paths, immutable thumbnails and two node modes', () => {
+  assert.match(workGraph, /id="graph-upload-input" type="file" multiple/);
+  assert.ok(workGraph.includes('zone.ondrop'));
+  assert.ok(workGraph.includes('crypto.subtle.digest'));
+  assert.ok(workGraph.includes('工作区文件路径（每行一个）'));
+  assert.ok(workGraph.includes('name="nodeReviewMode"'));
+  assert.ok(workGraph.includes('value="manual">老板人工审核'));
+  assert.ok(workGraph.includes('AI 自动审核 · 推进 / 打回'));
+  assert.ok(workGraph.includes('老板审核 · AI 提供意见'));
+  assert.ok(workGraph.includes('&preview=1'));
+  assert.ok(workGraph.includes('r.detail.coverage'));
+  assert.ok(workGraph.includes('确认提交结果（重试）'));
+  assert.ok(styles.includes('.graph-attachment img'));
+});
+
+test('selected uploads can fulfill a required file rather than always creating unrelated attachments', () => {
+  const ui = new WorkGraphUI({ toast: () => assert.fail('unexpected upload rejection') });
+  ui.detail = { uploads: [], node: { task: { id: 'task' }, version: 1, requiredOutputs: ['reports/result.pdf'] } };
+  ui.renderUploads = () => {};
+  ui.addUploads([new File(['document'], 'result.pdf'), new File(['notes'], 'notes.txt')]);
+  assert.equal(ui.detail.uploads[0].path, 'reports/result.pdf');
+  assert.match(ui.detail.uploads[1].path, /^deliveries\/task\/v1\//);
+  assert.equal(ui.detail.uploads[0].owned, false);
+  ui.detail.submissionBody = { idempotencyKey: 'uncertain' };
+  ui.addUploads([new File(['later'], 'later.txt')]);
+  assert.equal(ui.detail.uploads.length, 2);
+});
 
 function frontendFunction(name) {
   const match = app.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
@@ -83,6 +113,53 @@ test('destructive and context-reset actions use in-app confirmations', () => {
   assert.ok(boss.includes("event.submitter || $('#confirm-dialog-submit')"));
 });
 
+test('per-user memory UI exposes chat controls, multiline editing, references, and share confirmation', () => {
+  assert.ok(html.includes('data-view="memories"'));
+  assert.ok(html.includes('id="memory-create-form"'));
+  assert.ok(html.includes('id="use-memory"'));
+  assert.ok(html.includes('id="save-memory"'));
+  assert.ok(html.includes('id="memory-ref-panel"'));
+  assert.ok(html.includes('id="text-dialog-textarea"'));
+  assert.ok(app.includes("multiline: true"));
+  assert.ok(app.includes('/memory-references') || app.includes('/memory`'));
+  assert.ok(boss.includes('MEMORY_SHARE_CONFIRMATION_REQUIRED'));
+  assert.ok(boss.includes('pendingMemoryShare'));
+  assert.ok(boss.includes('memoryConfirmationToken'));
+});
+
+test('private chat UI labels the local engine and keeps approvals and project memory explicit', () => {
+  assert.match(html, /id="project-type-label"[^>]*>[\s\S]*?<select name="projectType">/);
+  assert.ok(html.includes('id="memory-scope"'));
+  assert.ok(html.includes('id="local-control"'));
+  assert.ok(app.includes('data-search-query'));
+  assert.ok(app.includes('QWEN · LOCAL'));
+  const apply = frontendFunction('applyJournalEvent');
+  const entry = { engineLabel: '本地 Qwen', mode: 'edit', events: [] };
+  apply(entry, { eventType: 'turn_status', payload: { status: 'running' } });
+  assert.equal(entry.statusText, '本地 Qwen 正在执行 · EDIT');
+  apply(entry, { eventType: 'approval_resolved' });
+  assert.equal(entry.statusText, '本地 Qwen 继续执行…');
+  apply(entry, { eventType: 'turn_completed' });
+  assert.equal(entry.statusText, '本地 Qwen 已完成');
+});
+
+test('work graph keeps long task titles readable and distinguishes its three projections', () => {
+  assert.ok(styles.includes('.graph-canvas .graph-node{position:absolute;height:176px;min-height:0;overflow-y:auto'));
+  assert.ok(styles.includes('.graph-node-title{font-size:15px;line-height:1.45'));
+  assert.ok(styles.includes('.graph-list{display:grid;'));
+  assert.ok(styles.includes('max-height:min(68vh,720px);overflow-y:auto'));
+  assert.equal(styles.includes('-webkit-line-clamp'), false);
+  assert.ok(workGraph.includes('依赖图：按前后置关系排列任务'));
+  assert.ok(workGraph.includes("button.setAttribute('aria-pressed', String(active))"));
+  assert.ok(workGraph.includes("button.disabled = this.mode !== 'graph'"));
+
+  const layout = graphLayout([
+    { key: 'first', dependsOn: [] },
+    { key: 'second', dependsOn: [] },
+  ]);
+  assert.ok(layout.positions.get('second').y - layout.positions.get('first').y >= 176);
+});
+
 test('turn recovery paginates the durable journal instead of skipping to its latest cursor', () => {
   assert.ok(app.includes('do {\n    data = await api(`/api/chats/${entry.chatId}/events?after=${cursor}&limit=5000`)'));
   assert.ok(app.includes('cursor = Math.max(cursor, Number(event.id || 0));'));
@@ -106,12 +183,17 @@ test('running turn recovery never synthesizes an empty user message', () => {
 
 test('model selector restores each chat and prevents edits while saving or without a chat', () => {
   const source = app.match(/function updateModelSelect\([^)]*\) \{[\s\S]*?\n\}/)[0];
-  const select = { setAttribute() {} };
-  const state = { selectedChat: null };
-  const update = Function('state', '$', `${source}; return updateModelSelect;`)(state, () => select);
+  const select = { classList: { toggle() {} } };
+  const state = { selectedChat: null, inputQueues: new Map() };
+  const other = { setAttribute() {}, classList: { toggle() {} }, closest() { return this; } };
+  const update = Function('state', '$', 'selectedChatRunning', 'updateConcurrencyIndicator', `${source}; return updateModelSelect;`)(state,
+    selector => selector === '#model-select' ? select : other, () => false, () => {});
   update(); assert.equal(select.disabled, true); assert.equal(select.value, '');
-  state.selectedChat = { preferredModel: 'gpt-6-astra' };
-  update(); assert.equal(select.disabled, false); assert.equal(select.value, 'gpt-6-astra');
+  state.selectedChat = { id: 'chat', preferredModel: 'gpt-6-luna', preferredEffort: 'max' };
+  update(); assert.equal(select.disabled, false); assert.equal(select.value, 'gpt-6-luna');
+  assert.equal(other.value, 'max');
+  state.inputQueues.set('chat', [{}]); update(); assert.equal(select.disabled, true); assert.equal(other.disabled, true);
+  state.inputQueues.clear();
   state.selectedChat = { preferredModel: 'gpt-5.6-terra' };
   update(); assert.equal(select.value, 'gpt-5.6-terra');
   state.modelSaving = true;
@@ -119,7 +201,7 @@ test('model selector restores each chat and prevents edits while saving or witho
   state.modelSaving = false; state.selectedChat = { preferredModel: null };
   update(); assert.equal(select.value, '');
   state.selectedChat.fastMode = true;
-  update(); assert.equal(select.disabled, true);
+  update(); assert.equal(select.disabled, true); assert.equal(select.value, 'gpt-6-luna');
   assert.match(html, /id="model-select"[^>]+aria-label="对话模型"/);
 });
 
@@ -133,8 +215,8 @@ test('running chats keep the composer enabled and show editable, escaped queued 
   const source = app.match(/function setComposer\([^)]*\) \{[\s\S]*?\n\}/)[0];
   const selected = { id: 'chat', title: 'Running', status: 'running', threadState: 'ready' };
   const state = { selectedChat: selected, selectedProject: { name: 'Project' }, selectedTask: null, queueSending: false };
-  const setComposer = Function('state', '$', 'selectedChatRunning', 'renderInputQueue', 'renderModelSelector',
-    `${source}; return setComposer;`)(state, element, () => true, () => {}, () => {});
+  const setComposer = Function('state', '$', 'selectedChatRunning', 'renderInputQueue', 'updateModelSelect', 'taskConversationState', 'renderTaskNotice',
+    `${source}; return setComposer;`)(state, element, () => true, () => {}, () => {}, () => ({ canWork: true }), () => {});
   setComposer(true);
   assert.equal(element('#prompt-input').disabled, false);
   assert.equal(element('#send-button').disabled, false);

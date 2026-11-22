@@ -1,6 +1,24 @@
+import { TokenDashboard } from './token-dashboard.js';
+import { KanbanBoard } from './kanban.js';
+import { loginPage, defaultPage } from './navigation.js';
+import { createSessionClient, setAuthState, watchSession } from './session-ui.js';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { me: null, csrf: '', data: null, pendingRevoke: null };
+const state = { me: null, csrf: '', data: null, pendingRevoke: null, pendingMemoryShare: null };
+let employeeBoard; let checkingSession = false;
+const tokenDashboard = new TokenDashboard({ root: $('#token-usage'), api });
+const sessionClient = createSessionClient({ getCsrf: () => state.csrf, onExpired: expireSession });
+const sessionChanges = watchSession(bootstrap);
+function expireSession() {
+  tokenDashboard.stop();
+  sessionClient.reset(); employeeBoard?.destroy(); employeeBoard = null;
+  state.me = null; state.csrf = ''; state.data = null; state.pendingRevoke = null; state.pendingMemoryShare = null;
+  for (const dialog of $$('dialog')) { if (dialog.open) dialog.close(); }
+  for (const form of $$('form')) form.reset();
+  for (const id of ['employee-board', 'employee-table', 'project-grid', 'audit-list', 'metric-grid']) $(`#${id}`).replaceChildren();
+  setAuthState('checking');
+  location.replace(loginPage(location.pathname, `${location.pathname}${location.search}${location.hash}`));
+}
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[char]);
@@ -27,21 +45,7 @@ function toast(message, kind = '') {
 }
 
 async function api(url, options = {}) {
-  const headers = new Headers(options.headers || {});
-  if (options.body && typeof options.body !== 'string') {
-    headers.set('content-type', 'application/json');
-    options.body = JSON.stringify(options.body);
-  }
-  if (options.method && options.method !== 'GET') headers.set('x-csrf-token', state.csrf);
-  const response = await fetch(url, { ...options, headers, credentials: 'same-origin' });
-  const payload = response.headers.get('content-type')?.includes('json') ? await response.json() : null;
-  if (!response.ok) {
-    if (response.status === 401) location.replace('/boss/login');
-    const error = new Error(payload?.error?.message || `请求失败 (${response.status})`);
-    error.code = payload?.error?.code;
-    throw error;
-  }
-  return payload;
+  return sessionClient.request(url, options);
 }
 
 function employees() {
@@ -64,7 +68,16 @@ function renderMetrics() {
 }
 
 function renderEmployees() {
-  const list = employees();
+  const query = $('#employee-search').value.trim().toLocaleLowerCase();
+  const list = employees().filter(user => `${user.displayName} ${user.username} ${user.profile?.jobTitle || ''}`.toLocaleLowerCase().includes(query));
+  employeeBoard ||= new KanbanBoard($('#employee-board'), { key: `${state.me.id}:employees`, onOpen: id => openUser(employees().find(user => user.id === id)) });
+  employeeBoard.render([{ id: 'available', title: '可安排', tone: 'done' }, { id: 'limited', title: '有限可用', tone: 'active' },
+    { id: 'unavailable', title: '暂不可用', tone: 'blocked' }, { id: 'disabled', title: '已停用', tone: 'waiting' }], employees().map(user => ({
+    id: user.id, column: user.status === 'disabled' ? 'disabled' : user.profile?.availability || 'available',
+    title: user.displayName, tag: user.profile?.jobTitle || '未设置岗位', person: `@${user.username}`,
+    description: `${user.projectCount || 0} 个自有项目 · ${user.sharedProjectCount || 0} 个共享项目\n${(user.profile?.skills || []).join(' · ')}`,
+    meta: `空间 ${formatBytes(user.usage?.bytes)}`, search: `${user.displayName} ${user.username} ${user.profile?.jobTitle || ''}`,
+  })), query);
   $('#employee-table').innerHTML = list.map((user) => `<tr>
     <td><b>${escapeHtml(user.displayName)}</b><small>@${escapeHtml(user.username)}</small></td>
     <td><span class="status ${user.status}">${user.status === 'active' ? '启用' : '停用'}</span></td>
@@ -91,7 +104,9 @@ function renderProjects() {
     const shareRows = shares.map((access) => `<div class="share-row"><span class="share-state">${escapeHtml(access.displayName || access.username)} (@${escapeHtml(access.username)}) · 独立文件与对话 · 基线 ${escapeHtml((access.baseSha || 'unknown').slice(0, 12))}</span><button class="secondary danger" data-revoke="${project.id}" data-access="${access.id}">撤权</button></div>`).join('');
     let actions = '<span class="share-state">🔒 老板无内容访问权</span>';
     if (mine) {
-      if (project.repoKind !== 'git') {
+      if (project.projectType === 'local_private') {
+        actions = `<span class="share-state">隐私项目 · 本地 Qwen + DSH · 永不可分享</span><a class="secondary" href="/boss/workbench?project=${project.id}">打开</a>`;
+      } else if (project.repoKind !== 'git') {
         actions = `<button class="primary" data-init-git="${project.id}">初始化 Git</button><a class="secondary" href="/boss/workbench?project=${project.id}">打开</a>`;
       } else {
         const available = employees().some((user) => user.status === 'active' && !sharedUserIds.has(user.id));
@@ -122,6 +137,7 @@ async function load() {
   $('#codex-light').classList.toggle('online', data.codex.ready);
   $('#codex-label').textContent = data.codex.ready ? 'Codex 在线' : '服务已启动 / Codex 连接中';
   renderMetrics();
+  tokenDashboard.start(data.users);
   renderEmployees();
   renderProjects();
   await loadAudit();
@@ -132,7 +148,7 @@ async function loadAudit() {
   renderAudit(data.audit);
 }
 
-function openUser(user = null) {
+async function openUser(user = null) {
   const form = $('#user-form');
   form.reset();
   $('[name=id]', form).value = user?.id || '';
@@ -148,15 +164,45 @@ function openUser(user = null) {
   $('#status-field').classList.toggle('hidden', !user);
   $('#user-dialog-title').textContent = user ? `管理 ${user.username}` : '创建员工';
   $('.form-error', form).textContent = '';
+  const save = $('[value=default]', form);
+  save.disabled = true;
+  form.dataset.profileRevision = '0';
+  $('#employee-profile-fields').classList.toggle('hidden', user?.role === 'admin');
   $('#user-dialog').showModal();
+  try {
+    const profile = user?.role === 'user' ? (await api(`/api/admin/users/${user.id}/profile`)).profile : {};
+    if ($('[name=id]', form).value !== (user?.id || '')) return;
+    for (const key of ['jobTitle', 'responsibilities', 'deliveryPreference', 'notes']) $('[name=' + key + ']', form).value = profile[key] || '';
+    $('[name=skills]', form).value = (profile.skills || []).join(', ');
+    $('[name=availability]', form).value = profile.availability || 'available';
+    form.dataset.profileRevision = String(profile.revision || 0);
+    form.dataset.employeeProfile = String(user?.role !== 'admin');
+    save.disabled = false;
+  } catch (error) { $('.form-error', form).textContent = error.message; }
 }
 
-async function grant(projectId, fixedUserId = '') {
+async function grant(projectId, fixedUserId = '', memoryConfirmationToken = null) {
   const select = $(`[data-share-user="${projectId}"]`);
   const userId = fixedUserId || select?.value;
   if (!userId) return toast('先选择一名员工。', 'error');
   try {
-    const result = await api(`/api/admin/projects/${projectId}/shares`, { method: 'POST', body: { userId } });
+    const body = { userId, scope: 'files_and_history', ...(memoryConfirmationToken ? { memoryConfirmationToken } : {}) };
+    let result;
+    try {
+      result = await api(`/api/admin/projects/${projectId}/shares`, { method: 'POST', body });
+    } catch (error) {
+      if (error.code !== 'MEMORY_SHARE_CONFIRMATION_REQUIRED') throw error;
+      const employee = employees().find((user) => user.id === userId);
+      state.pendingMemoryShare = { projectId, userId, token: error.details?.confirmationToken };
+      state.pendingRevoke = null;
+      $('#confirm-form .eyebrow').textContent = 'SHARE PRIVATE CONTEXT';
+      $('#confirm-form h2').textContent = '确认分享跨项目记忆上下文';
+      $('#confirm-message').textContent = `待分享对话包含 ${error.details?.memoryCount || 0} 条来自其他项目的私有记忆引用。接收者：${employee?.displayName || employee?.username || userId}。继续将分享当前对话快照；内容变化后必须重新确认。`;
+      $('#confirm-dialog-submit').textContent = '确认分享';
+      $('.form-error', $('#confirm-form')).textContent = '';
+      $('#confirm-dialog').showModal();
+      return;
+    }
     toast(result.restored ? '已恢复该员工原有 worktree、对话与授权。' : `已从 Git 基线 ${String(result.access?.baseSha || '').slice(0, 12)} 创建独立 worktree，已复制 ${result.copiedChats || 0} 段对话。`);
     await load();
   } catch (error) { toast(error.message, 'error'); }
@@ -164,6 +210,8 @@ async function grant(projectId, fixedUserId = '') {
 
 function requestRevoke(projectId, accessId) {
   state.pendingRevoke = { projectId, accessId };
+  state.pendingMemoryShare = null;
+  $('#confirm-form .eyebrow').textContent = 'REVOKE ACCESS';
   $('#confirm-form h2').textContent = '撤销项目访问';
   $('#confirm-message').textContent = '员工将立即失去访问权；未提交的脏工作树会保留。';
   $('#confirm-dialog-submit').textContent = '确认撤权';
@@ -189,26 +237,43 @@ $('#new-user').addEventListener('click', () => openUser());
 $('#new-project').addEventListener('click', () => { $('#project-form').reset(); $('.form-error', $('#project-form')).textContent = ''; $('#project-dialog').showModal(); });
 $('#refresh').addEventListener('click', () => load().catch((error) => toast(error.message, 'error')));
 $('#refresh-audit').addEventListener('click', () => loadAudit().catch((error) => toast(error.message, 'error')));
-$('#logout').addEventListener('click', async () => { try { await api('/api/logout', { method: 'POST' }); } finally { location.replace('/boss/login'); } });
+$('#logout').addEventListener('click', async event => {
+  const button = event.currentTarget; button.disabled = true;
+  try { await api('/api/logout', { method: 'POST', sessionCheck: true }); sessionChanges.announce(); expireSession(); }
+  catch (error) { if (error.status === 401) { sessionChanges.announce(); expireSession(); } else toast('退出未确认，请重试；当前登录状态未被清除。', 'error'); }
+  finally { button.disabled = false; }
+});
+$('#employee-search').addEventListener('input', renderEmployees);
+$$('[data-people-view]').forEach(button => button.addEventListener('click', () => {
+  const board = button.dataset.peopleView === 'board';
+  $('#employee-board').hidden = !board; $('#employee-table-view').hidden = board;
+  $$('[data-people-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+}));
+function highlightSection() { const hash = location.hash || '#overview'; $$('.cockpit-bar nav a').forEach(link => link.classList.toggle('nav-active', link.getAttribute('href') === hash)); }
+window.addEventListener('hashchange', highlightSection); highlightSection();
 
 $('#confirm-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (event.submitter?.value === 'cancel') {
     state.pendingRevoke = null;
+    state.pendingMemoryShare = null;
     $('#confirm-dialog').close();
     return;
   }
-  if (!state.pendingRevoke) return;
+  if (!state.pendingRevoke && !state.pendingMemoryShare) return;
   const target = event.currentTarget;
   const pending = state.pendingRevoke;
+  const pendingShare = state.pendingMemoryShare;
   const submit = event.submitter || $('#confirm-dialog-submit');
   submit.disabled = true;
   try {
-    if (pending.permanent) {
+    if (pendingShare) await grant(pendingShare.projectId, pendingShare.userId, pendingShare.token);
+    else if (pending.permanent) {
       await api(`/api/projects/${pending.projectId}?permanent=1`, { method: 'DELETE', headers: { 'x-confirm-project-id': pending.projectId } });
       await load();
     } else await revoke(pending.projectId, pending.accessId);
-    state.pendingRevoke = null;
+
+    state.pendingRevoke = null; state.pendingMemoryShare = null;
     $('#confirm-dialog').close();
   } catch (error) {
     $('.form-error', target).textContent = error.message;
@@ -240,7 +305,19 @@ $('#user-form').addEventListener('submit', async (event) => {
   }
   if (id) body.status = form.get('active') === 'on' ? 'active' : 'disabled';
   try {
-    await api(id ? `/api/admin/users/${id}` : '/api/admin/users', { method: id ? 'PATCH' : 'POST', body });
+    const saved = await api(id ? `/api/admin/users/${id}` : '/api/admin/users', { method: id ? 'PATCH' : 'POST', body });
+    // Keep the created account identity if the independent profile save needs retrying.
+    $('[name=id]', target).value = saved.user.id;
+    $('[name=username]', target).disabled = true;
+    $('[name=password]', target).required = false;
+    $('[name=password]', target).value = '';
+    if (target.dataset.employeeProfile === 'true') {
+      const profile = Object.fromEntries(['jobTitle', 'responsibilities', 'deliveryPreference', 'availability', 'notes'].map(key => [key, form.get(key)]));
+      profile.skills = String(form.get('skills') || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+      profile.revision = Number(target.dataset.profileRevision);
+      const result = await api(`/api/admin/users/${saved.user.id}/profile`, { method: 'PATCH', body: profile });
+      target.dataset.profileRevision = String(result.profile.revision);
+    }
     $('#user-dialog').close();
     toast(id ? '员工策略已更新。' : '员工账号已创建。');
     await load();
@@ -261,16 +338,20 @@ $('#project-form').addEventListener('submit', async (event) => {
 });
 
 async function bootstrap() {
+  if (checkingSession) return;
+  checkingSession = true; setAuthState('checking');
   try {
-    const data = await api('/api/me');
-    if (data.user.role !== 'admin') return location.replace('/employee');
+    const data = await api('/api/me', { sessionCheck: true, timeoutMs: 12_000 });
+    if (data.user.role !== 'admin') return location.replace(defaultPage('user'));
+    if (state.me?.id === data.user.id) { state.csrf = data.csrfToken; setAuthState('authenticated'); return; }
     state.me = data.user;
     state.csrf = data.csrfToken;
     await load();
+    setAuthState('authenticated');
   } catch (error) {
-    if (!state.me) location.replace('/boss/login');
-    else toast(error.message, 'error');
-  }
+    if (error.status === 401) expireSession();
+    else setAuthState('error', '暂时无法连接服务，请重试；不会因此退出登录。', () => { state.me = null; bootstrap(); });
+  } finally { checkingSession = false; }
 }
 
 bootstrap();
@@ -284,7 +365,9 @@ $('#project-grid').addEventListener('click', async (event) => {
     if (button.dataset.archive) {
       await api(`/api/projects/${project.id}/archive`, { method: 'POST', body: { archived: !project.archived } });
     } else {
+      state.pendingMemoryShare = null;
       state.pendingRevoke = { projectId: project.id, permanent: true };
+      $('#confirm-form .eyebrow').textContent = 'DELETE PROJECT';
       $('#confirm-form h2').textContent = '永久删除项目';
       $('#confirm-message').textContent = `永久删除“${project.name}”及全部文件和对话？此操作不可恢复，会释放空间。共享或运行中的项目须先处理。`;
       $('#confirm-dialog-submit').textContent = '永久删除';

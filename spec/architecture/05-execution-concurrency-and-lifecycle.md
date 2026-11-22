@@ -2,6 +2,8 @@
 
 ## 两级容量模型
 
+本章自动放行/原生 thread 路径描述 standard 项目。local_private 额外限制本机一个活动 DSH root，并领取同一全局 root/EXECUTE 席位；manual 默认逐项确认文件变更、命令和云搜索，auto 也不能在 EDIT 执行命令。两个引擎的用户/工作区忙碌状态必须聚合，Codex 故障不得暂停本地输入。详见 [本地生命周期](10-local-private-projects.md)。
+
 Portal 在 App Server 最大并发之上再施加业务调度：
 
 | 资源 | 当前硬上限 | 作用 |
@@ -106,7 +108,9 @@ completed task turn
 
 ## Root 模型选择
 
-老板模型偏好在 run 创建前解析、校验并冻结到本次 context；thread/start、thread/resume 和 turn/start 使用同一模型。已有 loaded thread 的下一 turn 仍显式传 model，无需重建 thread 或丢失历史。运行/恢复或存在待发输入时拒绝修改模型，防止队列配置漂移。该选择不改变 provider、沙箱、容量或固定 Luna 子代理策略；上游拒绝模型时沿用失败与恢复流程，不静默降级。
+老板和员工的模型与强度偏好在 run 创建前解析、校验并冻结到本次 context；thread/start、thread/resume 和 turn/start 使用同一模型。已有 loaded thread 的下一 turn 仍显式传 model，无需重建 thread 或丢失历史。运行/恢复或存在待发输入时拒绝修改模型，防止队列配置漂移。该选择不改变 provider、沙箱、容量或固定 Luna 子代理策略；上游拒绝模型时沿用失败与恢复流程，不静默降级。
+
+Fast 模式在每个 run 创建时冻结；HTTP 或 portal_fast_mode 在运行中修改只作用于后续 root turn，包括后续队列输入，不改变已运行 context。Fast 开启时覆盖 effort 为 high、model 为 gpt-6-luna，turn/start 显式发送 serviceTier=fast，关闭时发送 null 清除上一轮服务等级。不会重建 thread 或更改子代理策略。上游失败沿用既有错误处理，不静默换模型。
 
 ## 运行中输入与队列调度
 
@@ -116,5 +120,14 @@ queued/steering 输入加入 chat/access/project 的持久生命周期与文件�
 
 “打断插队”通过固定版本原生 `turn/steer` 把选定消息送入当前 turn，不创建第二个 root。Portal 同时校验客户端看到的 Portal run id，以及服务端持有的 native `expectedTurnId`，并把 queue id 作为 `clientUserMessageId`；不接受客户端 thread/cwd。只允许同一运行模式，当前模型、模式、沙箱、lease 和其余待发顺序均保持原执行语义。starting、已经结束、停止中或另一次 steer 尚未确认时返回冲突，不能误投下一轮。steer RPC 期间即使原 turn 完成，也须等待 RPC 确认后才允许下个输入启动。
 
+## 持久工作图调度
 
-Fast 模式在每个 run 创建时冻结；HTTP 或 portal_fast_mode 在运行中修改只作用于后续 root turn，包括后续队列输入，不改变已运行 context。Fast 开启时覆盖 effort 为 high、model 为 gpt-6-luna，turn/start 显式发送 serviceTier=fast，关闭时发送 null 清除上一轮服务等级。不会重建 thread 或更改子代理策略。上游失败沿用既有错误处理，不静默换模型。
+工作图以独立持久 job 调度，模型工作最多一个，复用 root 配额；暂停/取消围栏旧 generation，账号策略变化和撤权排空相关审核。 详细契约见 [多人 Work Graph](09-human-work-graph.md)，操作见 [工作图指南](../../docs/WORK_GRAPH.md)。
+
+## 调用用量采集
+
+Codex 主客户端在 active-root 过滤之前计量 root/子代理和迟到通知，使用 native thread/turn 绑定归属。新线程基线为零，resume/fork 先接收已有累计基线；若首个调用没有已知基线，只计 last 的可证明下限并标记 incomplete。重复累计值不重复加；倒退/乱序累计值不降低水位，不确定调用标记 incomplete。搜索和摘要的独立客户端携带父运行计量归属；固定 Luna-low，隐私搜索仍只把 query 发给模型。
+
+本地 DSH 在 llm/stream 作用域识别 compaction，逐个实际 /chat/completions HTTP 请求生成独立标识，从经过的原始 SSE usage 提取数值（不存正文）；每个请求的样本替换更新，缺失 usage 不采用框架零值或上下文估算。异常/取消也保留已上报计量，Worker 退出关闭未完成记录并标为不确定。
+
+固定老板微信 /tell 作为原任务的一条新输入。Portal 目标复用 InputQueueService，忙碌时遵循原任务排队与调度策略。桌面目标经老板逐条确认后使用 thread/queue/add；已确认入队的未加载任务可以按原设置 thread/resume。回执区分入队、入队待恢复、投递状态不确定及目标不可用，不能仅凭入队断言执行成功。

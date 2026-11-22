@@ -1,7 +1,11 @@
+import { TokenUsageLedger } from './token-usage.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { ensureSubmissionSchema, migrateWorkGraph } from './work-graph-schema.mjs';
+import { migratePrivateProjects, assertStandardProject } from './private-projects.mjs';
+import { migrateToolDetails } from './tool-details.mjs';
 
 function json(value, fallback = {}) {
   try { return JSON.parse(value); } catch { return fallback; }
@@ -83,6 +87,7 @@ export class HarnessDatabase {
         codex_thread_id TEXT UNIQUE,
         status TEXT NOT NULL DEFAULT 'idle',
         preferred_mode TEXT NOT NULL DEFAULT 'execute' CHECK(preferred_mode IN ('edit','execute')),
+        memory_context_reset_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -221,6 +226,41 @@ export class HarnessDatabase {
       );
       CREATE INDEX IF NOT EXISTS audit_created_idx ON audit_log(created_at DESC);
       CREATE INDEX IF NOT EXISTS audit_actor_idx ON audit_log(actor_user_id);
+      CREATE TABLE IF NOT EXISTS channel_bindings (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        external_scope_id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(channel, external_scope_id)
+      );
+      CREATE INDEX IF NOT EXISTS channel_bindings_chat_idx ON channel_bindings(chat_id, status);
+      CREATE TABLE IF NOT EXISTS channel_events (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        external_event_id TEXT NOT NULL,
+        external_scope_id TEXT NOT NULL,
+        chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'processing' CHECK(status IN ('processing','completed','failed')),
+        response_text TEXT,
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        UNIQUE(channel, external_event_id)
+      );
+      CREATE TABLE IF NOT EXISTS wechat_desktop_instructions (
+        event_id TEXT PRIMARY KEY REFERENCES channel_events(id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','uncertain','queued','queued_waiting'))
+      );
+      CREATE INDEX IF NOT EXISTS channel_events_scope_idx ON channel_events(channel, external_scope_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS schema_migrations (
         name TEXT PRIMARY KEY,
         applied_at TEXT NOT NULL
@@ -245,6 +285,63 @@ export class HarnessDatabase {
       );
       CREATE INDEX IF NOT EXISTS turn_events_run_idx ON turn_events(turn_run_id, id);
       CREATE INDEX IF NOT EXISTS turn_events_chat_idx ON turn_events(chat_id, id);
+      CREATE TABLE IF NOT EXISTS user_memories (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        body TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deleted')),
+        source_kind TEXT NOT NULL CHECK(source_kind IN ('manual','turn')),
+        source_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+        source_turn_run_id TEXT REFERENCES turn_runs(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS user_memories_owner_idx ON user_memories(user_id,status,updated_at DESC);
+      CREATE TABLE IF NOT EXISTS user_memory_sources (
+        memory_id TEXT NOT NULL REFERENCES user_memories(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        chat_id TEXT,
+        turn_run_id TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(memory_id,project_id,chat_id,turn_run_id)
+      );
+      CREATE INDEX IF NOT EXISTS user_memory_sources_project_idx ON user_memory_sources(project_id,memory_id);
+      CREATE TABLE IF NOT EXISTS turn_memory_refs (
+        turn_run_id TEXT NOT NULL REFERENCES turn_runs(id) ON DELETE CASCADE,
+        memory_id TEXT NOT NULL REFERENCES user_memories(id) ON DELETE CASCADE,
+        memory_version INTEGER NOT NULL,
+        source_project_id TEXT,
+        referenced_at TEXT NOT NULL,
+        PRIMARY KEY(turn_run_id,memory_id)
+      );
+      CREATE INDEX IF NOT EXISTS turn_memory_refs_memory_idx ON turn_memory_refs(memory_id,turn_run_id);
+      CREATE TABLE IF NOT EXISTS memory_extraction_jobs (
+        id TEXT PRIMARY KEY,
+        turn_run_id TEXT NOT NULL UNIQUE REFERENCES turn_runs(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','running','completed','failed')),
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS memory_extraction_jobs_status_idx ON memory_extraction_jobs(status,created_at);
+      CREATE TABLE IF NOT EXISTS memory_share_confirmations (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        snapshot_hash TEXT NOT NULL,
+        memory_count INTEGER NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS memory_share_confirmations_lookup_idx
+        ON memory_share_confirmations(owner_user_id,project_id,recipient_user_id,expires_at);
       DROP INDEX IF EXISTS project_access_one_share_idx;
     `);
     this.#ensureColumn('projects', 'repo_kind', "TEXT NOT NULL DEFAULT 'directory'");
@@ -257,9 +354,14 @@ export class HarnessDatabase {
     this.#ensureColumn('chats', 'thread_state', "TEXT NOT NULL DEFAULT 'ready'");
     this.#ensureColumn('chats', 'thread_error', 'TEXT');
     this.#ensureColumn('chats', 'preferred_model', 'TEXT');
+    this.#ensureColumn('chats', 'preferred_effort', 'TEXT');
+    this.#ensureColumn('chats', 'use_memory', 'INTEGER NOT NULL DEFAULT 1');
+    this.#ensureColumn('chats', 'save_memory', 'INTEGER NOT NULL DEFAULT 1');
+    this.#ensureColumn('chats', 'memory_context_reset_at', 'TEXT');
     this.#ensureColumn('chats', 'fast_mode', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('chats', 'preferred_mode', "TEXT NOT NULL DEFAULT 'execute' CHECK(preferred_mode IN ('edit','execute'))");
+    this.#ensureColumn('chats', 'channel_tools_version', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('project_access', 'base_sha', 'TEXT');
     this.#ensureColumn('task_submissions', 'project_access_id', 'TEXT REFERENCES project_access(id) ON DELETE SET NULL');
     this.#ensureColumn('task_submissions', 'snapshot_commit_sha', 'TEXT');
@@ -269,6 +371,10 @@ export class HarnessDatabase {
     this.#ensureSubmissionRetentionSchema();
     this.#backfillOwnerAccess();
     this.#repairOrphanedSubmissionsOnce();
+    migrateWorkGraph(this.db);
+    migratePrivateProjects(this.db);
+    migrateToolDetails(this.db);
+    this.tokenUsage = new TokenUsageLedger(this.db);
   }
 
   #ensureColumn(table, name, definition) {
@@ -277,59 +383,7 @@ export class HarnessDatabase {
   }
 
   #ensureSubmissionRetentionSchema() {
-    const columns = this.db.prepare('PRAGMA table_info(task_submissions)').all();
-    const foreignKeys = this.db.prepare('PRAGMA foreign_key_list(task_submissions)').all();
-    const chat = columns.find((column) => column.name === 'chat_id');
-    const run = columns.find((column) => column.name === 'turn_run_id');
-    const chatForeignKey = foreignKeys.find((foreignKey) => foreignKey.from === 'chat_id');
-    const runForeignKey = foreignKeys.find((foreignKey) => foreignKey.from === 'turn_run_id');
-    const current = chat?.notnull === 0 && run?.notnull === 0
-      && chatForeignKey?.on_delete === 'SET NULL' && runForeignKey?.on_delete === 'SET NULL';
-    if (current) return;
-
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.exec(`
-        ALTER TABLE task_submissions RENAME TO task_submissions_legacy;
-        CREATE TABLE task_submissions (
-          id TEXT PRIMARY KEY,
-          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          task_version INTEGER NOT NULL,
-          submitter_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          project_access_id TEXT REFERENCES project_access(id) ON DELETE SET NULL,
-          chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
-          turn_run_id TEXT REFERENCES turn_runs(id) ON DELETE SET NULL,
-          codex_thread_id TEXT NOT NULL,
-          codex_turn_id TEXT NOT NULL,
-          final_item_id TEXT NOT NULL,
-          final_reply_snapshot TEXT NOT NULL,
-          diff_snapshot TEXT NOT NULL DEFAULT '',
-          employee_note TEXT NOT NULL DEFAULT '',
-          snapshot_commit_sha TEXT,
-          snapshot_tree_sha TEXT,
-          delivery_commit_sha TEXT,
-          delivered_at TEXT,
-          verdict TEXT NOT NULL DEFAULT 'pending' CHECK(verdict IN ('pending','passed','rework')),
-          created_at TEXT NOT NULL,
-          reviewed_at TEXT,
-          UNIQUE(task_id, task_version)
-        );
-        INSERT INTO task_submissions
-          (id,task_id,task_version,submitter_user_id,project_access_id,chat_id,turn_run_id,codex_thread_id,codex_turn_id,
-           final_item_id,final_reply_snapshot,diff_snapshot,employee_note,snapshot_commit_sha,snapshot_tree_sha,
-           delivery_commit_sha,delivered_at,verdict,created_at,reviewed_at)
-        SELECT id,task_id,task_version,submitter_user_id,project_access_id,chat_id,turn_run_id,codex_thread_id,codex_turn_id,
-           final_item_id,final_reply_snapshot,diff_snapshot,employee_note,snapshot_commit_sha,snapshot_tree_sha,
-           delivery_commit_sha,delivered_at,verdict,created_at,reviewed_at
-        FROM task_submissions_legacy;
-        DROP TABLE task_submissions_legacy;
-        CREATE INDEX task_submissions_task_idx ON task_submissions(task_id, created_at DESC);
-      `);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    ensureSubmissionSchema(this.db);
   }
 
   #repairOrphanedSubmissionsOnce() {
@@ -454,6 +508,11 @@ export class HarnessDatabase {
       values.push(key === 'networkAccess' ? (patch[key] ? 1 : 0) : patch[key]);
     }
     if (!fields.length) return this.getUserById(id);
+    const current = this.db.prepare('SELECT * FROM users WHERE id=?').get(id);
+    if ('passwordHash' in patch || ('status' in patch && patch.status !== current?.status)
+      || ('networkAccess' in patch && Boolean(patch.networkAccess) !== Boolean(current?.network_access))) {
+      fields.push('workflow_policy_epoch = workflow_policy_epoch + 1');
+    }
     fields.push('updated_at = ?');
     values.push(now(), id);
     this.db.prepare(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`).run(...values);
@@ -494,11 +553,11 @@ export class HarnessDatabase {
   deleteUserSessions(userId) { this.db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId); }
   cleanSessions() { this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now()); }
 
-  createProject({ userId, slug, name, description = '' }) {
+  createProject({ userId, slug, name, description = '', projectType = 'standard' }) {
     const id = randomUUID();
     const timestamp = now();
-    this.db.prepare('INSERT INTO projects (id,user_id,slug,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
-      .run(id, userId, slug, name, description, timestamp, timestamp);
+    this.db.prepare('INSERT INTO projects (id,user_id,slug,name,description,created_at,updated_at,project_type) VALUES (?,?,?,?,?,?,?,?)')
+      .run(id, userId, slug, name, description, timestamp, timestamp, projectType);
     const project = this.getProject(id);
     try {
       this.createOwnerAccess(project);
@@ -512,7 +571,9 @@ export class HarnessDatabase {
   mapProject(row) {
     return row ? {
       id: row.id, userId: row.user_id, slug: row.slug, name: row.name,
-      archived: Boolean(row.archived), description: row.description, createdAt: row.created_at, updatedAt: row.updated_at,
+      archived: Boolean(row.archived),
+      projectType: row.project_type || 'standard',
+      description: row.description, createdAt: row.created_at, updatedAt: row.updated_at,
       username: row.username, displayName: row.display_name,
       repoKind: row.repo_kind || 'directory', accessId: row.access_id,
       accessUserId: row.access_user_id, accessKind: row.access_kind,
@@ -546,14 +607,14 @@ export class HarnessDatabase {
       a.id AS access_id,a.user_id AS access_user_id,a.access_kind,a.tree_path,a.branch_name,a.base_sha
       FROM projects p JOIN users owner ON owner.id=p.user_id
       JOIN project_access a ON a.project_id=p.id AND a.user_id=? AND a.status='active'
-      WHERE p.id=?`).get(userId, projectId));
+      WHERE p.id=? AND (p.project_type='standard' OR (p.user_id=a.user_id AND a.access_kind='owner'))`).get(userId, projectId));
   }
 
   listProjectsForUser(userId) {
     return this.db.prepare(`SELECT p.*,owner.username,owner.display_name,
       a.id AS access_id,a.user_id AS access_user_id,a.access_kind,a.tree_path,a.branch_name,a.base_sha
       FROM project_access a JOIN projects p ON p.id=a.project_id JOIN users owner ON owner.id=p.user_id
-      WHERE a.user_id=? AND a.status='active' ORDER BY p.updated_at DESC`).all(userId).map((row) => this.mapProject(row));
+      WHERE a.user_id=? AND a.status='active' AND (p.project_type='standard' OR (p.user_id=a.user_id AND a.access_kind='owner')) ORDER BY p.updated_at DESC`).all(userId).map((row) => this.mapProject(row));
   }
 
   listAdminProjects() {
@@ -610,6 +671,7 @@ export class HarnessDatabase {
   }
 
   grantProjectAccess({ id = randomUUID(), projectId, userId, treePath, branchName, baseSha = null }) {
+    assertStandardProject(this.getProject(projectId));
     this.db.prepare(`INSERT INTO project_access
       (id,project_id,user_id,access_kind,tree_path,branch_name,base_sha,status,created_at)
       VALUES (?,?,?,'shared',?,?,?,'active',?)`).run(id, projectId, userId, treePath, branchName, baseSha, now());
@@ -661,6 +723,74 @@ export class HarnessDatabase {
     return this.getChat(id);
   }
 
+  getChannelBinding(channel, externalScopeId) {
+    const row = this.db.prepare(`SELECT b.*, c.title AS chat_title
+      FROM channel_bindings b JOIN chats c ON c.id=b.chat_id
+      WHERE b.channel=? AND b.external_scope_id=?`).get(channel, externalScopeId);
+    return row ? {
+      id: row.id, channel: row.channel, externalScopeId: row.external_scope_id,
+      userId: row.user_id, projectId: row.project_id, chatId: row.chat_id,
+      status: row.status, title: row.chat_title, createdAt: row.created_at, updatedAt: row.updated_at,
+    } : null;
+  }
+
+  getChannelBindingByChat(channel, chatId) {
+    const row = this.db.prepare(`SELECT b.*, c.title AS chat_title
+      FROM channel_bindings b JOIN chats c ON c.id=b.chat_id
+      WHERE b.channel=? AND b.chat_id=? ORDER BY b.updated_at DESC LIMIT 1`).get(channel, chatId);
+    return row ? {
+      id: row.id, channel: row.channel, externalScopeId: row.external_scope_id,
+      userId: row.user_id, projectId: row.project_id, chatId: row.chat_id,
+      status: row.status, title: row.chat_title, createdAt: row.created_at, updatedAt: row.updated_at,
+    } : null;
+  }
+
+  createChannelBinding({ id = randomUUID(), channel, externalScopeId, userId, projectId, chatId }) {
+    const timestamp = now();
+    this.db.prepare(`INSERT OR IGNORE INTO channel_bindings
+      (id,channel,external_scope_id,user_id,project_id,chat_id,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,'active',?,?)`).run(id, channel, externalScopeId, userId, projectId, chatId, timestamp, timestamp);
+    return this.getChannelBinding(channel, externalScopeId);
+  }
+
+  rebindChannelBindingChat({ channel, externalScopeId, expectedChatId, chatId }) {
+    const result = this.db.prepare(`UPDATE channel_bindings
+      SET chat_id=?,updated_at=?
+      WHERE channel=? AND external_scope_id=? AND status='active' AND chat_id=?`)
+      .run(chatId, now(), channel, externalScopeId, expectedChatId);
+    if (Number(result.changes) !== 1) {
+      const error = new Error('微信会话绑定已变化。');
+      error.code = 'CHANNEL_BINDING_CHANGED';
+      throw error;
+    }
+    return this.getChannelBinding(channel, externalScopeId);
+  }
+
+  getChannelEvent(channel, externalEventId) {
+    const row = this.db.prepare('SELECT * FROM channel_events WHERE channel=? AND external_event_id=?')
+      .get(channel, externalEventId);
+    return row ? {
+      id: row.id, channel: row.channel, externalEventId: row.external_event_id,
+      externalScopeId: row.external_scope_id, chatId: row.chat_id, status: row.status,
+      responseText: row.response_text, errorCode: row.error_code,
+      createdAt: row.created_at, completedAt: row.completed_at,
+    } : null;
+  }
+
+  createChannelEvent({ id = randomUUID(), channel, externalEventId, externalScopeId, chatId = null }) {
+    const timestamp = now();
+    const result = this.db.prepare(`INSERT OR IGNORE INTO channel_events
+      (id,channel,external_event_id,external_scope_id,chat_id,status,created_at)
+      VALUES (?,?,?,?,?,'processing',?)`).run(id, channel, externalEventId, externalScopeId, chatId, timestamp);
+    return { ...this.getChannelEvent(channel, externalEventId), created: result.changes === 1 };
+  }
+
+  completeChannelEvent(channel, externalEventId, { status = 'completed', responseText = null, errorCode = null } = {}) {
+    this.db.prepare(`UPDATE channel_events SET status=?,response_text=?,error_code=?,completed_at=?
+      WHERE channel=? AND external_event_id=?`).run(status, responseText, errorCode, now(), channel, externalEventId);
+    return this.getChannelEvent(channel, externalEventId);
+  }
+
   grantProjectAccessWithChats(options, snapshots) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -689,8 +819,16 @@ export class HarnessDatabase {
     return row ? {
       id: row.id, projectId: row.project_id, userId: row.user_id, title: row.title,
       codexThreadId: row.codex_thread_id, status: row.status,
+      purpose: row.purpose || 'normal', workflowJobId: row.workflow_job_id || null,
       preferredMode: row.preferred_mode || 'execute',
-      preferredModel: row.preferred_model || null, fastMode: Boolean(row.fast_mode),
+      fastMode: Boolean(row.fast_mode),
+      preferredModel: row.preferred_model || null,
+      preferredEffort: row.preferred_effort || null,
+      controlMode: row.control_mode || 'manual', localSessionId: row.local_session_id || null,
+      useMemory: row.use_memory === undefined ? true : Boolean(row.use_memory),
+      saveMemory: row.save_memory === undefined ? true : Boolean(row.save_memory),
+      memoryContextResetAt: row.memory_context_reset_at || null,
+      channelToolsVersion: Number(row.channel_tools_version || 0),
       sourceChatId: row.source_chat_id || null, sharedAt: row.shared_at || null,
       threadState: row.thread_state || 'ready', threadError: row.thread_error || null,
       projectAccessId: row.project_access_id, treePath: row.tree_path,
@@ -723,9 +861,16 @@ export class HarnessDatabase {
     for (const [key, column] of [
       ['title', 'title'], ['codexThreadId', 'codex_thread_id'], ['status', 'status'],
       ['taskId', 'task_id'], ['taskVersion', 'task_version'], ['threadState', 'thread_state'],
-      ['threadError', 'thread_error'], ['preferredMode', 'preferred_mode'], ['preferredModel', 'preferred_model'], ['fastMode', 'fast_mode'],
+      ['fastMode', 'fast_mode'],
+      ['threadError', 'thread_error'], ['preferredMode', 'preferred_mode'], ['preferredModel', 'preferred_model'], ['preferredEffort', 'preferred_effort'],
+      ['controlMode', 'control_mode'], ['localSessionId', 'local_session_id'],
+      ['useMemory', 'use_memory'], ['saveMemory', 'save_memory'],
+      ['channelToolsVersion', 'channel_tools_version'],
     ]) {
-      if (key in patch) { fields.push(`${column}=?`); values.push(patch[key]); }
+      if (key in patch) {
+        fields.push(`${column}=?`);
+        values.push(['useMemory', 'saveMemory'].includes(key) ? (patch[key] ? 1 : 0) : patch[key]);
+      }
     }
     fields.push('updated_at=?'); values.push(now(), id);
     this.db.prepare(`UPDATE chats SET ${fields.join(',')} WHERE id=?`).run(...values);
@@ -804,8 +949,8 @@ export class HarnessDatabase {
       const chat = this.db.prepare('SELECT * FROM chats WHERE id=?').get(chatId);
       if (!chat) throw new Error('对话不存在。');
       if ((chat.codex_thread_id || null) !== (expectedThreadId || null)) throw new Error('对话线程已变化，请刷新后重试。');
-      this.db.prepare(`UPDATE chats SET codex_thread_id=?,thread_state='ready',thread_error=NULL,updated_at=? WHERE id=?`)
-        .run(newThreadId, timestamp, chatId);
+      this.db.prepare(`UPDATE chats SET codex_thread_id=?,thread_state='ready',thread_error=NULL,
+        memory_context_reset_at=?,updated_at=? WHERE id=?`).run(newThreadId, timestamp, timestamp, chatId);
       this.db.prepare(`INSERT INTO chat_thread_recoveries (chat_id,old_thread_id,new_thread_id,reason,created_at)
         VALUES (?,?,?,?,?)`).run(chatId, chat.codex_thread_id, newThreadId, String(reason).slice(0, 4000), timestamp);
       this.db.exec('COMMIT');
@@ -820,8 +965,24 @@ export class HarnessDatabase {
     return this.db.prepare('SELECT * FROM chat_thread_recoveries WHERE chat_id=? ORDER BY id DESC').all(chatId)
       .map((row) => ({
         id: row.id, chatId: row.chat_id, oldThreadId: row.old_thread_id, newThreadId: row.new_thread_id,
-        reason: row.reason, createdAt: row.created_at,
+        reason: row.reason, createdAt: row.created_at, engine: row.engine || 'codex',
       }));
+  }
+
+  recoverLocalChat({ chatId, expectedSessionId, newSessionId }) {
+    const timestamp = now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updated = this.db.prepare(`UPDATE chats SET local_session_id=?,thread_state='ready',thread_error=NULL,
+        memory_context_reset_at=?,updated_at=? WHERE id=? AND local_session_id IS ?
+        AND project_id IN (SELECT id FROM projects WHERE project_type='local_private')`)
+        .run(newSessionId, timestamp, timestamp, chatId, expectedSessionId || null);
+      if (updated.changes !== 1) throw new Error('LOCAL_SESSION_MAPPING_CHANGED');
+      this.db.prepare(`INSERT INTO chat_thread_recoveries (chat_id,old_thread_id,new_thread_id,reason,created_at,engine)
+        VALUES (?,?,?,'explicit_local_reset',?,'qwen')`).run(chatId, expectedSessionId || null, newSessionId, timestamp);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    return this.getChat(chatId);
   }
 
   getChatInput(chatId, id) {
@@ -961,7 +1122,8 @@ export class HarnessDatabase {
   mapRoadmap(row) {
     return row ? {
       id: row.id, projectId: row.project_id, title: row.title, status: row.status,
-      version: row.version, createdAt: row.created_at, updatedAt: row.updated_at,
+      version: row.version, kind: row.kind || 'linear', currentWorkflowId: row.current_workflow_id || null,
+      createdAt: row.created_at, updatedAt: row.updated_at,
       steps: row.steps || [],
     } : null;
   }
@@ -980,6 +1142,11 @@ export class HarnessDatabase {
   mapTask(row) {
     return row ? {
       id: row.id, roadmapId: row.roadmap_id, projectId: row.project_id,
+      workflowRunId: row.workflow_run_id || null, nodeKey: row.node_key || null,
+      checklist: json(row.checklist_json, []), checklistRevision: row.checklist_revision || 1,
+      dueAt: row.due_at || null, blockedReason: row.blocked_reason || null,
+      inputManifest: json(row.input_manifest_json, []), inputBaseSha: row.input_base_sha || null,
+      assignedAccessId: row.assigned_access_id || null, foreignWorkSeen: Boolean(row.foreign_work_seen),
       assigneeUserId: row.assignee_user_id, position: row.position, title: row.title,
       acceptance: row.acceptance, status: row.status, version: row.version,
       createdAt: row.created_at, updatedAt: row.updated_at,
@@ -1024,6 +1191,7 @@ export class HarnessDatabase {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const roadmap = this.db.prepare('SELECT * FROM roadmaps WHERE id=?').get(id);
+      if (roadmap?.kind === 'dag') throw new Error('DAG 必须通过工作图启动接口激活。');
       if (!roadmap || !['draft', 'ready'].includes(roadmap.status)) throw new Error('路线图状态不允许激活。');
       const inaccessible = this.db.prepare(`SELECT t.id FROM tasks t
         WHERE t.roadmap_id=? AND NOT EXISTS (
@@ -1140,37 +1308,52 @@ export class HarnessDatabase {
     return this.getApproval(id);
   }
 
-  submitTask({ taskId, taskVersion, submitterUserId, projectAccessId, chatId, turnRunId, itemId, note = '', snapshotCommitSha, snapshotTreeSha }) {
+  submitTask({ taskId, taskVersion, submitterUserId, projectAccessId, chatId = null, turnRunId = null, itemId = null,
+    note = '', snapshotCommitSha, snapshotTreeSha, kind = 'codex', resultSummary = '', checklistSnapshot = [],
+    outputsManifest = [], idempotencyKey = null, afterSubmit = null }) {
     const timestamp = now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const task = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
       if (!task || task.assignee_user_id !== submitterUserId) throw new Error('任务不存在或不属于当前员工。');
+      if (idempotencyKey) {
+        const prior = this.db.prepare('SELECT id FROM task_submissions WHERE task_id=? AND idempotency_key=?').get(taskId, idempotencyKey);
+        if (prior) { this.db.exec('COMMIT'); return this.getSubmission(prior.id); }
+      }
       if (!['active', 'rework'].includes(task.status) || task.version !== taskVersion) throw new Error('任务版本已变化，请刷新后重新提交。');
-      const run = this.db.prepare(`SELECT r.*,c.project_access_id AS chat_project_access_id FROM turn_runs r
+      if (task.workflow_run_id && this.db.prepare('SELECT status FROM workflow_runs WHERE id=?').get(task.workflow_run_id)?.status !== 'running') {
+        throw new Error('工作图已暂停或结束，不能提交任务。');
+      }
+      if (!['codex', 'manual'].includes(kind)) throw new Error('提交来源无效。');
+      const run = kind === 'codex' ? this.db.prepare(`SELECT r.*,c.project_access_id AS chat_project_access_id FROM turn_runs r
         JOIN chats c ON c.id=r.chat_id WHERE r.id=? AND r.chat_id=? AND r.user_id=? AND r.task_id=?
         AND r.task_version=? AND r.status='completed' AND r.final_item_id=?`).get(
         turnRunId, chatId, submitterUserId, taskId, taskVersion, itemId,
-      );
-      if (!run || !run.final_reply_snapshot || !run.codex_thread_id || !run.codex_turn_id) throw new Error('只能提交该任务对话中已完成的最终 Codex 回复。');
+      ) : null;
+      if (kind === 'codex' && (!run || !run.final_reply_snapshot || !run.codex_thread_id || !run.codex_turn_id)) throw new Error('只能提交该任务对话中已完成的最终 Codex 回复。');
+      if (kind === 'manual' && (!String(resultSummary).trim() || chatId || turnRunId || itemId)) throw new Error('人工交付须有成果说明且不得伪造 Codex 身份。');
       if (!/^[0-9a-f]{40,64}$/i.test(String(snapshotCommitSha || ''))
         || !/^[0-9a-f]{40,64}$/i.test(String(snapshotTreeSha || ''))) throw new Error('任务提交必须绑定有效的 Git commit 和 tree 快照。');
-      if (run.chat_project_access_id !== projectAccessId) throw new Error('任务对话的项目授权已变化。');
+      if (run && run.chat_project_access_id !== projectAccessId) throw new Error('任务对话的项目授权已变化。');
+      if (task.assigned_access_id && task.assigned_access_id !== projectAccessId) throw new Error('任务绑定的项目授权已变化。');
       const access = this.db.prepare("SELECT id FROM project_access WHERE id=? AND project_id=? AND user_id=? AND status='active'")
         .get(projectAccessId, task.project_id, submitterUserId);
       if (!access) throw new Error('任务提交对应的项目授权已失效。');
       const id = randomUUID();
       this.db.prepare(`INSERT INTO task_submissions
         (id,task_id,task_version,submitter_user_id,project_access_id,chat_id,turn_run_id,codex_thread_id,codex_turn_id,final_item_id,
-         final_reply_snapshot,diff_snapshot,employee_note,snapshot_commit_sha,snapshot_tree_sha,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, taskId, taskVersion, submitterUserId, projectAccessId, chatId, turnRunId, run.codex_thread_id, run.codex_turn_id,
-        run.final_item_id, run.final_reply_snapshot, run.diff_snapshot || '', note, snapshotCommitSha, snapshotTreeSha, timestamp,
+         final_reply_snapshot,diff_snapshot,employee_note,snapshot_commit_sha,snapshot_tree_sha,created_at,
+         kind,result_summary,checklist_snapshot_json,outputs_manifest_json,idempotency_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id, taskId, taskVersion, submitterUserId, projectAccessId, chatId, turnRunId, run?.codex_thread_id || null, run?.codex_turn_id || null,
+        run?.final_item_id || null, run?.final_reply_snapshot || resultSummary, run?.diff_snapshot || '', note, snapshotCommitSha, snapshotTreeSha, timestamp,
+        kind, resultSummary, JSON.stringify(checklistSnapshot), JSON.stringify(outputsManifest), idempotencyKey,
       );
       const changed = this.db.prepare("UPDATE tasks SET status='submitted',updated_at=? WHERE id=? AND version=? AND status IN ('active','rework')")
         .run(timestamp, taskId, taskVersion);
       if (Number(changed.changes) !== 1) throw new Error('任务状态已变化，请刷新后重新提交。');
-      if (task.roadmap_id) this.db.prepare("UPDATE roadmaps SET status='submitted',updated_at=? WHERE id=?").run(timestamp, task.roadmap_id);
+      if (task.roadmap_id && !task.workflow_run_id) this.db.prepare("UPDATE roadmaps SET status='submitted',updated_at=? WHERE id=?").run(timestamp, task.roadmap_id);
+      if (afterSubmit) afterSubmit(this.getSubmission(id));
       this.db.exec('COMMIT');
       return this.getSubmission(id);
     } catch (error) {
@@ -1181,6 +1364,9 @@ export class HarnessDatabase {
 
   mapSubmission(row) {
     return row ? {
+      kind: row.kind || 'codex', resultSummary: row.result_summary || '',
+      checklistSnapshot: json(row.checklist_snapshot_json, []), outputsManifest: json(row.outputs_manifest_json, []),
+      idempotencyKey: row.idempotency_key || null,
       id: row.id, taskId: row.task_id, taskVersion: row.task_version, submitterUserId: row.submitter_user_id,
       projectAccessId: row.project_access_id, chatId: row.chat_id, turnRunId: row.turn_run_id, codexThreadId: row.codex_thread_id,
       codexTurnId: row.codex_turn_id, finalItemId: row.final_item_id, finalReplySnapshot: row.final_reply_snapshot,
@@ -1214,6 +1400,7 @@ export class HarnessDatabase {
       const submission = this.db.prepare('SELECT * FROM task_submissions WHERE id=?').get(submissionId);
       if (!submission || submission.verdict !== 'pending') throw new Error('待审核提交不存在。');
       const task = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(submission.task_id);
+      if (task?.workflow_run_id) throw new Error('DAG 必须通过工作图审核服务推进。');
       if (!task || task.status !== 'submitted' || task.version !== submission.task_version) throw new Error('任务版本或状态已变化。');
       if (verdict === 'passed' && (!submission.project_access_id || !submission.snapshot_commit_sha || !submission.snapshot_tree_sha)) {
         throw new Error('历史提交缺少 Git 快照，不能直接审核通过；请要求返工并重新提交。');

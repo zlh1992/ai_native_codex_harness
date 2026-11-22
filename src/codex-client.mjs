@@ -1,12 +1,57 @@
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { buildSeatbeltProfile } from './sandbox.mjs';
+
+export const PORTAL_MEMORY_CONFIG = Object.freeze({
+  features: Object.freeze({ memories: false }),
+  memories: Object.freeze({ generate_memories: false, use_memories: false }),
+});
 
 function rpcError(value) {
   const error = new Error(value?.message || 'Codex app-server 请求失败。');
   error.code = value?.code;
   error.data = value?.data;
   return error;
+}
+
+// 比较两个路径是否指向同一目录（macOS 的 /var 与 /private/var 符号链接要用 realpath 归一）。
+function samePath(left, right) {
+  const real = (p) => {
+    try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+  };
+  return real(left) === real(right);
+}
+
+// 私有 CODEX_HOME 只承载本项目 app-server 的 thread 历史与模型清单；上游登录凭据用符号链接
+// 复用老板本机 ChatGPT 登录，既保持“单上游登录”，也避免两份 refresh token 互相踢出。
+export function bootstrapPrivateCodexHome(codexHome, sharedHome = os.homedir()) {
+  const shared = path.join(sharedHome, '.codex');
+  if (samePath(codexHome, shared)) {
+    // 与桌面 Codex 共用家目录时，本进程 pin 的 CLI 会按自己的 client_version 覆写
+    // models_cache.json，抹掉桌面正在使用的模型元数据；这里 fail closed，不回退。
+    const error = new Error(`拒绝使用与桌面 Codex 共用的 CODEX_HOME=${codexHome}；请使用项目私有目录（默认 $DATA_DIR/codex-home）。`);
+    error.code = 'CODEX_HOME_SHARED_WITH_DESKTOP';
+    throw error;
+  }
+  fs.mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  fs.chmodSync(codexHome, 0o700);
+  const source = shared;
+  for (const name of ['auth.json', 'installation_id']) {
+    const target = path.join(codexHome, name);
+    if (fs.existsSync(target)) continue;
+    if (!fs.existsSync(path.join(source, name))) continue;
+    fs.symlinkSync(path.join(source, name), target);
+  }
+  if (!fs.existsSync(path.join(codexHome, 'auth.json'))) {
+    const error = new Error(`私有 CODEX_HOME ${codexHome} 缺少上游登录凭据，且 ${source}/auth.json 不存在。`);
+    error.code = 'CODEX_HOME_UNAUTHENTICATED';
+    throw error;
+  }
+  return codexHome;
 }
 
 export class CodexAppServerClient extends EventEmitter {
@@ -38,7 +83,7 @@ export class CodexAppServerClient extends EventEmitter {
     const disabledFeatures = [
       'apps', 'plugins', 'shell_tool', 'unified_exec', 'view_image', 'browser_use',
       'in_app_browser', 'computer_use', 'image_generation',
-      'workspace_dependencies', 'skill_search', 'web_search',
+      'workspace_dependencies', 'skill_search', 'web_search', 'memories',
     ];
     const args = [
       'app-server', '--stdio',
@@ -48,12 +93,19 @@ export class CodexAppServerClient extends EventEmitter {
       '-c', `agents.max_concurrent_threads_per_session=${this.config.maxSubagentsPerRoot}`,
       '-c', `agents.default_subagent_model="${this.config.subagentModel}"`,
       '-c', 'agents.default_subagent_reasoning_effort="medium"',
+      '-c', 'memories.generate_memories=false',
+      '-c', 'memories.use_memories=false',
     ];
-    for (const role of ['default', 'worker', 'explorer']) {
+    for (const role of this.config.searchOnly ? [] : ['default', 'worker', 'explorer']) {
       args.push('-c', `agents.${role}.description="Portal-managed Luna subagent"`);
       args.push('-c', `agents.${role}.config_file="${this.config.portalAgentConfig}"`);
     }
-    for (const feature of disabledFeatures) args.push('--disable', feature);
+    for (const feature of disabledFeatures) {
+      if (this.config.searchOnly && !this.config.summaryOnly && feature === 'web_search') continue;
+      args.push('--disable', feature);
+    }
+    if (this.config.searchOnly) args.push('-c', `web_search="${this.config.summaryOnly ? 'disabled' : 'live'}"`, '-c', 'agents.enabled=false',
+      '--disable', 'remote_plugin', '--disable', 'tool_suggest');
     this.stopping = false;
     this.lastError = null;
     // App Server authenticates from local Codex state and does not need Portal,
@@ -66,7 +118,34 @@ export class CodexAppServerClient extends EventEmitter {
     ]) {
       if (process.env[key] !== undefined) childEnv[key] = process.env[key];
     }
-    this.process = spawn(this.config.codexBin, args, {
+    childEnv.HOME ||= os.homedir();
+    // 默认使用项目私有 CODEX_HOME，不回落 ~/.codex：本进程 pin 的 CLI 版本会按自己的
+    // client_version 重写 models_cache.json，共用桌面 Codex 的家目录会污染其模型元数据。
+    childEnv.CODEX_HOME ||= this.config.codexHome || path.join(childEnv.HOME, '.codex');
+    let binary = this.config.codexBin;
+    let spawnArgs = args;
+    if (!this.config.searchOnly) bootstrapPrivateCodexHome(childEnv.CODEX_HOME, childEnv.HOME);
+    if (this.config.searchOnly) {
+      // Dedicated search process sees only its disposable auth/state directory,
+      // never the Portal database, workspaces, DSH sessions or user Codex home.
+      for (const key of Object.keys(childEnv)) delete childEnv[key];
+      Object.assign(childEnv, { HOME: this.config.rootDir, CODEX_HOME: this.config.rootDir,
+        TMPDIR: this.config.rootDir, PATH: '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', LANG: 'en_US.UTF-8' });
+      const metadata = [];
+      for (let dir = path.dirname(this.config.codexBin); ; dir = path.dirname(dir)) { metadata.push(dir); if (dir === path.dirname(dir)) break; }
+      for (let dir = this.config.rootDir; ; dir = path.dirname(dir)) { metadata.push(dir); if (dir === path.dirname(dir)) break; }
+      const nodeRuntimeDir = path.dirname(process.execPath);
+      const scriptFixture = /\.(?:c|m)?js$/u.test(this.config.codexBin);
+      if (scriptFixture) {
+        for (let dir = nodeRuntimeDir; ; dir = path.dirname(dir)) { metadata.push(dir); if (dir === path.dirname(dir)) break; }
+      }
+      const profile = buildSeatbeltProfile({ writableRoots: [this.config.rootDir],
+        readableRoots: [path.dirname(this.config.codexBin), ...(scriptFixture ? [nodeRuntimeDir] : [])],
+        readableMetadataPaths: metadata, networkAccess: true });
+      binary = '/usr/bin/sandbox-exec';
+      spawnArgs = ['-p', profile, ...(scriptFixture ? [process.execPath, this.config.codexBin] : [this.config.codexBin]), ...args];
+    }
+    this.process = spawn(binary, spawnArgs, {
       cwd: this.config.rootDir,
       env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -80,7 +159,7 @@ export class CodexAppServerClient extends EventEmitter {
       const error = this.lastError || new Error(`Codex app-server 已退出 (code=${code}, signal=${signal})`);
       this.lastError = error;
       this.started = false;
-      for (const pending of this.pending.values()) pending.reject(error);
+      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
       this.pending.clear();
       this.emit('exit', error);
     });
@@ -99,6 +178,23 @@ export class CodexAppServerClient extends EventEmitter {
       throw error;
     }
     this.notify('initialized', {});
+    const effective = await this.request('config/read', { includeLayers: false }, 15_000);
+    const memories = effective?.config?.memories;
+    const features = effective?.config?.features;
+    if (features?.memories !== false || memories?.generate_memories !== false || memories?.use_memories !== false) {
+      const error = new Error('Codex 原生长期记忆未被完全关闭；Portal 拒绝进入 ready。');
+      error.code = 'CODEX_NATIVE_MEMORY_ENABLED';
+      this.lastError = error;
+      try { this.process?.kill('SIGTERM'); } catch { /* already stopped */ }
+      throw error;
+    }
+    if (this.config.searchOnly && (effective?.config?.web_search !== (this.config.summaryOnly ? 'disabled' : 'live') || Object.values(effective?.config?.mcp_servers || {}).some((server) => server.enabled !== false))) {
+      const error = new Error('专用搜索配置不符合隔离要求。');
+      error.code = 'CODEX_SEARCH_CONFIG_UNSAFE';
+      this.lastError = error;
+      this.stop();
+      throw error;
+    }
     this.started = true;
     this.emit('ready');
   }

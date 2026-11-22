@@ -1,7 +1,7 @@
 # Fast、项目归档与密码
 
 ## Fast
-老板和员工在工作台选择对话后点击 Fast；开启后下一轮固定使用 GPT-6 Luna、high 推理和 fast 服务等级。再次点击关闭，恢复原模型选择。当前运行不受影响，待发输入在下一轮启动时使用新设置。Fast 不改变 EXECUTE/EDIT 权限。
+老板和员工在工作台选择普通项目对话后点击 Fast；开启后下一轮固定使用 GPT-6 Luna、high 推理和 fast 服务等级。再次点击关闭，恢复原模型选择。当前运行不受影响，待发输入在下一轮启动时使用新设置。Fast 不改变 EXECUTE/EDIT 权限。
 托管 skill 为 [fast-mode](../portal-skills/fast-mode/SKILL.md)，通过 portal_fast_mode 工具修改当前对话。
 微信连接器可在对应用户的已认证会话下调用：
 - PATCH /api/chats/:chatId，JSON 字段 fastMode 为 true/false。
@@ -11,7 +11,7 @@
 
 ## 项目
 工作台每个可访问项目都有归档/恢复按钮；勾选“显示已归档项目”查看并恢复。归档是项目全局状态，老板驾驶舱会显示“已归档”，不停止任务或撤销共享。
-老板驾驶舱仅在自己的项目上显示永久删除。弹窗确认后不可恢复，会清除该项目文件；存在运行、有效共享或保留的撤权工作树时会拒绝，先按错误提示处理。
+老板驾驶舱仅在自己的项目上显示永久删除。弹窗确认后不可恢复，会清除该项目文件；存在运行、有效共享、工作图交付历史或保留的撤权工作树时会拒绝，先按错误提示处理。
 API：POST /api/projects/:id/archive，JSON 字段 archived 为 true/false。普通 DELETE 仍进入回收站；永久删除需老板 owner 身份、?permanent=1 和 x-confirm-project-id 确认头。
 
 ## 员工账号

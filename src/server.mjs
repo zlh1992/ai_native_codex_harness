@@ -1,19 +1,37 @@
 #!/usr/bin/env node
-import { ROOT_MODELS, validateModel } from './models.mjs';
+import { acceptInstruction, reviewDesktopInstruction } from './wechat-task-instructions.mjs';
+import { answerLibrary, parseLibraryCommand } from './wechat-owner-library.mjs';
+import { ROOT_MODELS, validateModel, validateEffort, defaultEffort, rootEffort, rootModel } from './models.mjs';
+import { formatWechatModelCatalog, parseWechatCommand, resolveWechatModel } from './wechat-channel-commands.mjs';
+import { DEFAULT_SESSION_COOKIE, validSessionSelector, selectedCookieName, requestSessionCookieName } from './session-selection.mjs';
+import { requestIngress, validateRequestOrigin } from './public-ingress.mjs';
+import { pageRoute } from './page-routes.mjs';
+import { createStaticAssets } from './static-assets.mjs';
 
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { digestToken, hashPassword, newCsrfToken, newSessionToken, parseCookies, safeEqual, verifyPassword } from './auth.mjs';
 import { loadConfig } from './config.mjs';
-import { CodexService, EFFORTS, TURN_MODES } from './codex-service.mjs';
+import { EFFORTS, TURN_MODES } from './codex-service.mjs';
+import { AgentRuntimeService } from './agent-runtime-service.mjs';
+import { assertStandardProject, isPrivateProject } from './private-projects.mjs';
 import { HarnessDatabase } from './db.mjs';
 import { HttpError, invariant } from './errors.mjs';
 import { WorkspaceService, slugify } from './fs-service.mjs';
 import { WorktreeService } from './worktree-service.mjs';
-import { readBody, readJson, securityHeaders, sendJson, serveStatic, sse, sseHeaders } from './http-utils.mjs';
+import { WorkGraphStore } from './work-graph-store.mjs';
+import { WorkGraphService } from './work-graph-service.mjs';
+import { ProjectShareService } from './project-share-service.mjs';
+import { TaskReviewService } from './task-review-service.mjs';
+import { ProjectContextService } from './project-context-service.mjs';
+import { WorkGraphRuntime } from './work-graph-runtime.mjs';
+import { WorkflowScheduler } from './workflow-scheduler.mjs';
+import { UserMemoryService } from './user-memory-service.mjs';
+import { createWorkGraphRoutes } from './work-graph-routes.mjs';
+import { parseByteRange, readBody, readJson, securityHeaders, sendJson, serveStatic, sse, sseHeaders } from './http-utils.mjs';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const INLINE_MIME = new Map([
@@ -49,6 +67,7 @@ function loadDotEnv(file = path.resolve(CURRENT_DIR, '..', '.env')) {
 loadDotEnv();
 process.umask(0o077);
 const config = loadConfig();
+const staticAssets = createStaticAssets(config);
 if (!['127.0.0.1', 'localhost', '::1'].includes(config.host)) {
   throw new Error(`安全策略拒绝非回环监听 HOST=${config.host}；请使用 HTTPS 出站隧道。`);
 }
@@ -58,10 +77,36 @@ const db = new HarnessDatabase(config);
 // Runtime rows describe this Portal process, so only the server startup path
 // may recover them. Administrative CLI processes must never interrupt turns.
 db.recoverInterruptedRuntime();
+db.tokenUsage.recover();
 const workspace = new WorkspaceService(config);
 const worktrees = new WorktreeService(config);
-const codex = new CodexService({ config, db, workspace });
+const memory = new UserMemoryService({ config, db });
+const codex = new AgentRuntimeService({ config, db, workspace, memory });
+const graphStore = new WorkGraphStore(db);
+const graphs = new WorkGraphService({ db, store: graphStore, workspace, worktrees, codex });
+const shares = new ProjectShareService({ db, store: graphStore, workspace, worktrees, codex, memory });
+const reviews = new TaskReviewService({ db, store: graphStore, workspace, worktrees, codex, graphs });
+const graphContext = new ProjectContextService({ db, store: graphStore, workspace, worktrees, graphs });
+const graphRuntime = new WorkGraphRuntime({ db, store: graphStore, codex, graphs, reviews, context: graphContext });
+codex.workGraphRuntime = graphRuntime;
+graphStore.recoverJobs();
+const workflowScheduler = new WorkflowScheduler({ store: graphStore, handlers: {
+  'share.prepare': (job) => shares.prepareWorkflow(job),
+  'workflow.reconcile': (job) => graphs.reconcile(job.runId, job.generation),
+  'plan.generate': (job) => graphRuntime.plan(job),
+  'submission.review': (job) => graphRuntime.review(job),
+  'review.apply': (job) => {
+    invariant(config.workGraphAutoReviewEnabled, 409, 'AUTO_REVIEW_DISABLED', '自动审核已由运维暂停，请老板人工验收。');
+    return reviews.apply(job.payload.reviewId, { ownerId: job.ownerId, job });
+  },
+}, onLeaseLost: async (job) => {
+  const chat = db.listChats({ projectId: job.projectId }).find((c) => c.workflowJobId === job.id);
+  if (chat) await codex.interrupt(chat.id);
+} });
+const workGraphRoutes = createWorkGraphRoutes({ db, store: graphStore, graphs, reviews, runtime: graphRuntime,
+  scheduler: workflowScheduler, shares, codex, config, requireMutation, refreshSession, projectFor, requireAdmin, audit });
 const loginAttempts = new Map();
+const WECHAT_CHANNEL = 'wechat';
 
 function log(level, message, detail) {
   const record = { time: new Date().toISOString(), level, message, ...(detail ? { detail } : {}) };
@@ -69,38 +114,23 @@ function log(level, message, detail) {
 }
 
 codex.on('log', (record) => log(record.level || 'info', 'codex', record.message));
+memory.onLog = (record) => log(record.level || 'warn', 'memory-index', record.message);
 
 function clientIp(req) {
-  if (config.trustProxy) {
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    if (forwarded) return forwarded;
-  }
-  return req.socket.remoteAddress || 'unknown';
-}
-
-function requestOrigin(req) {
-  const proto = config.trustProxy ? String(req.headers['x-forwarded-proto'] || 'http').split(',')[0] : 'http';
-  return `${proto}://${req.headers.host || `${config.host}:${config.port}`}`;
+  return requestIngress(req, config).ip;
 }
 
 function checkOrigin(req) {
-  const origin = String(req.headers.origin || '');
-  if (!origin) return;
-  const allowed = new Set([requestOrigin(req)]);
-  if (config.publicOrigin) allowed.add(config.publicOrigin);
-  invariant(allowed.has(origin), 403, 'ORIGIN_REJECTED', '请求来源不受信任。');
+  validateRequestOrigin(req, config);
 }
 
-function cookie(req, token, maxAge) {
-  const forwardedProto = config.trustProxy
-    ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
-    : '';
-  const secure = config.cookieSecure || forwardedProto === 'https';
-  return `codex_harness_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+function cookie(req, token, maxAge, name = DEFAULT_SESSION_COOKIE) {
+  const { secure } = requestIngress(req, config);
+  return `${name}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
 function sessionFor(req) {
-  const token = parseCookies(req.headers.cookie).codex_harness_session;
+  const token = parseCookies(req.headers.cookie)[requestSessionCookieName(req)];
   return token ? db.getSession(digestToken(token)) : null;
 }
 
@@ -108,6 +138,16 @@ function requireSession(req) {
   const session = sessionFor(req);
   invariant(session, 401, 'AUTH_REQUIRED', '请先登录。');
   return session;
+}
+
+const sessionStreams = new Map();
+function registerSessionStream(session, close) {
+  if (!sessionStreams.has(session.tokenHash)) sessionStreams.set(session.tokenHash, new Set());
+  const entries = sessionStreams.get(session.tokenHash); entries.add(close);
+  return () => { entries.delete(close); if (!entries.size) sessionStreams.delete(session.tokenHash); };
+}
+function closeSessionStreams(tokenHash) {
+  for (const close of [...(sessionStreams.get(tokenHash) || [])]) close();
 }
 
 function refreshSession(session) {
@@ -173,7 +213,7 @@ function accessPayload(access) {
 
 function chatPayload(chat) {
   if (!chat) return null;
-  const { treePath, projectAccessId, ...safe } = chat;
+  const { treePath, projectAccessId, memoryContextResetAt, localSessionId, ...safe } = chat;
   return safe;
 }
 
@@ -258,7 +298,149 @@ async function route(req, res) {
   if (req.method === 'GET' && pathname === '/api/health') {
     const codexStatus = codex.status();
     const codexState = codexStatus.ready ? 'ready' : codexStatus.lastError ? 'failed' : 'starting';
-    sendJson(res, 200, { ok: true, codex: codexStatus.ready, codexState, initialized: db.countAdmins() > 0 }, config);
+    sendJson(res, 200, { ok: true, codex: codexStatus.ready, codexState, initialized: db.countAdmins() > 0,
+      memory: memory.status(), localQwen: codex.local.status() }, config);
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/internal/channels/wechat/events') {
+    invariant(config.wechatChannelEnabled, 404, 'CHANNEL_NOT_FOUND', '微信渠道未启用。');
+    const remote = req.socket.remoteAddress || '';
+    invariant(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote), 403, 'CHANNEL_LOOPBACK_REQUIRED', '微信渠道只允许本机回环调用。');
+    const timestamp = String(req.headers['x-wechat-timestamp'] || '');
+    const nonce = String(req.headers['x-wechat-nonce'] || '');
+    const signature = String(req.headers['x-wechat-signature'] || '');
+    invariant(/^\d{10,13}$/.test(timestamp) && nonce.length >= 16 && nonce.length <= 128 && /^[a-f0-9]{64}$/i.test(signature),
+      401, 'CHANNEL_AUTH_INVALID', '微信渠道认证信息无效。');
+    const timestampMs = Number(timestamp.length === 10 ? `${timestamp}000` : timestamp);
+    invariant(Math.abs(Date.now() - timestampMs) <= 60_000, 401, 'CHANNEL_AUTH_EXPIRED', '微信渠道请求已过期。');
+    let secret;
+    try { secret = fs.readFileSync(config.wechatChannelSecretFile); } catch { throw new HttpError(503, 'CHANNEL_SECRET_UNAVAILABLE', '微信渠道密钥不可用。'); }
+    invariant(secret.length >= 32, 503, 'CHANNEL_SECRET_UNAVAILABLE', '微信渠道密钥配置无效。');
+    const raw = await readBody(req, 256 * 1024);
+    const expected = createHmac('sha256', secret).update(`${timestamp}.${nonce}.`).update(raw).digest('hex');
+    invariant(safeEqual(expected, signature.toLowerCase()), 401, 'CHANNEL_AUTH_INVALID', '微信渠道签名无效。');
+    let body;
+    try { body = raw.length ? JSON.parse(raw.toString('utf8')) : {}; } catch { throw new HttpError(400, 'INVALID_JSON', '请求 JSON 无效。'); }
+    const eventId = String(body.eventId || '').trim();
+    const externalScopeId = String(body.scopeId || '').trim();
+    const senderId = String(body.senderId || '').trim();
+    const text = String(body.text || '').trim();
+    invariant(/^[\w.:-]{1,180}$/u.test(eventId), 400, 'CHANNEL_EVENT_INVALID', '微信事件 ID 无效。');
+    invariant(externalScopeId.length >= 1 && externalScopeId.length <= 240, 400, 'CHANNEL_EVENT_INVALID', '微信会话标识无效。');
+    invariant(!body.chatType || body.chatType === 'dm', 403, 'CHANNEL_GROUP_DISABLED', '微信渠道不接受群聊。');
+    invariant(!config.wechatChannelSenderId || senderId === config.wechatChannelSenderId,
+      403, 'CHANNEL_SENDER_FORBIDDEN', '微信发送者未绑定。');
+    invariant(text.length >= 1 && text.length <= 100_000, 400, 'CHANNEL_EVENT_INVALID', '微信消息内容无效。');
+    const library = parseLibraryCommand(text);
+    const existing = db.getChannelEvent(WECHAT_CHANNEL, eventId);
+    if (existing && !library) {
+      invariant(existing.externalScopeId === externalScopeId && !/^owner-(?:read|task)\//u.test(existing.responseText || ''),
+        409, 'CHANNEL_EVENT_CONFLICT', '微信事件不匹配。');
+      if (existing.status === 'completed' || existing.status === 'failed') {
+        sendJson(res, 200, { ok: existing.status === 'completed', duplicate: true, status: existing.status, text: existing.responseText || '该消息已处理。' }, config);
+        return;
+      }
+      throw new HttpError(409, 'CHANNEL_EVENT_PROCESSING', '该微信消息正在处理。');
+    }
+    const adminRow = db.db.prepare("SELECT id FROM users WHERE role='admin' AND status='active' ORDER BY created_at LIMIT 1").get();
+    invariant(adminRow?.id, 503, 'CHANNEL_OWNER_UNAVAILABLE', '老板账号不可用。');
+    const owner = db.getUserById(adminRow.id);
+    const project = db.getProjectForUser(config.wechatChannelProjectId, owner.id);
+    invariant(project && project.accessKind === 'owner' && project.userId === owner.id, 503, 'CHANNEL_PROJECT_UNAVAILABLE', '微信固定项目不存在或不属于老板。');
+    assertStandardProject(project);
+    const command = parseWechatCommand(text);
+    let binding = db.getChannelBinding(WECHAT_CHANNEL, externalScopeId);
+    invariant(!binding || binding.status === 'active', 409, 'CHANNEL_BINDING_REVOKED', '微信会话绑定已撤销，请重新扫码绑定。');
+    if (binding && (binding.userId !== owner.id || binding.projectId !== project.id)) {
+      throw new HttpError(409, 'CHANNEL_BINDING_CHANGED', '微信会话绑定已变化。');
+    }
+    let bindingCreated = false;
+    if (!binding) {
+      const chat = db.createChat({
+        projectId: project.id, userId: owner.id, projectAccessId: project.accessId, treePath: project.treePath,
+        title: `微信对话 ${createHmac('sha256', secret).update(externalScopeId).digest('hex').slice(0, 10)}`,
+        preferredMode: 'execute',
+      });
+      binding = db.createChannelBinding({ channel: WECHAT_CHANNEL, externalScopeId, userId: owner.id, projectId: project.id, chatId: chat.id });
+      if (binding.chatId !== chat.id) db.deleteChat(chat.id);
+      bindingCreated = true;
+    }
+    if (library) {
+      const context = { config, db, workspace, owner, project, binding, senderId, externalScopeId, eventId, text, secret, inputQueue: codex.inputQueue };
+      let reply;
+      if (library.action === 'tell') {
+        try { reply = await acceptInstruction(context, library); }
+        catch (error) {
+          if (!(error instanceof HttpError) || error.status >= 500) throw error;
+          reply = { ok: false, status: 'failed', text: '指令未提交。' + error.message };
+        }
+      } else {
+        reply = await answerLibrary(context, library);
+      }
+      sendJson(res, 200, reply, config);
+      return;
+    }
+    if (command?.type === 'new' && !bindingCreated) {
+      const currentChat = db.getChat(binding.chatId);
+      invariant(currentChat, 503, 'CHANNEL_CHAT_UNAVAILABLE', '微信固定对话不存在。');
+      invariant(!codex.chatBusy(currentChat.id) && !db.listChatInputs(currentChat.id).length,
+        409, 'CHAT_RUNNING', '当前微信对话仍在运行，请稍后再发送 /new。');
+      db.db.exec('BEGIN IMMEDIATE');
+      try {
+        const lockedBinding = db.getChannelBinding(WECHAT_CHANNEL, externalScopeId);
+        invariant(lockedBinding?.chatId === binding.chatId && lockedBinding.status === 'active',
+          409, 'CHANNEL_BINDING_CHANGED', '微信会话绑定已变化。');
+        const freshChat = db.createChat({
+          projectId: project.id, userId: owner.id, projectAccessId: project.accessId, treePath: project.treePath,
+          title: `微信对话 ${createHmac('sha256', secret).update(`${externalScopeId}:${Date.now()}`).digest('hex').slice(0, 10)}`,
+          preferredMode: 'execute',
+        });
+        binding = db.rebindChannelBindingChat({ channel: WECHAT_CHANNEL, externalScopeId,
+          expectedChatId: binding.chatId, chatId: freshChat.id });
+        db.db.exec('COMMIT');
+      } catch (error) {
+        try { db.db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    }
+    const event = db.createChannelEvent({ channel: WECHAT_CHANNEL, externalEventId: eventId, externalScopeId, chatId: binding.chatId });
+    if (!event.created) {
+      if (event.status === 'processing') throw new HttpError(409, 'CHANNEL_EVENT_PROCESSING', '该微信消息正在处理。');
+      sendJson(res, 200, { ok: event.status === 'completed', duplicate: true, status: event.status,
+        text: event.responseText || '该消息已处理。' }, config);
+      return;
+    }
+    const chat = db.getChat(binding.chatId);
+    invariant(chat, 503, 'CHANNEL_CHAT_UNAVAILABLE', '微信固定对话不存在。');
+    let responseText = '';
+    try {
+      if (command?.type === 'new') {
+        responseText = '已开启新对话。后续消息将进入新的 Portal 对话，旧对话历史已保留。';
+      } else if (command?.type === 'models') {
+        responseText = formatWechatModelCatalog({ config, chat, user: owner });
+      } else if (command?.type === 'model') {
+        invariant(!codex.chatBusy(chat.id) && !db.listChatInputs(chat.id).length,
+          409, 'CHAT_RUNNING', '当前微信对话仍在运行，请稍后再切换模型。');
+        const preferredModel = resolveWechatModel(command.value);
+        db.updateChat(chat.id, { preferredModel });
+        const updatedChat = db.getChat(chat.id);
+        responseText = preferredModel
+          ? `已将当前微信对话切换到 ${preferredModel}。`
+          : `已恢复当前微信对话的默认模型（${rootModel(config, updatedChat, owner)}）。`;
+      } else {
+        const result = await codex.runTurn({ chat, project, user: owner, prompt: text, effort: chat.preferredEffort || undefined, mode: 'execute', emit: () => {} });
+        responseText = String(result?.text || '').trim() || '任务已完成，但没有可发送的文字结果。';
+      }
+      db.completeChannelEvent(WECHAT_CHANNEL, event.externalEventId, { responseText });
+      db.audit({ actorUserId: owner.id, action: command ? 'channel.wechat.command' : 'channel.wechat.turn', targetType: 'chat', targetId: chat.id,
+        detail: { projectId: project.id, eventId, ...(command ? { command: command.type } : {}), externalScopeIdHash: createHmac('sha256', secret).update(externalScopeId).digest('hex').slice(0, 16) } });
+      sendJson(res, 200, { ok: true, status: 'completed', text: responseText }, config);
+    } catch (error) {
+      const code = error.code || 'CHANNEL_TURN_FAILED';
+      responseText = '任务未完成，请稍后重试或打开老板工作台查看详情。';
+      db.completeChannelEvent(WECHAT_CHANNEL, event.externalEventId, { status: 'failed', responseText, errorCode: code });
+      sendJson(res, 200, { ok: false, status: 'failed', code, text: responseText }, config);
+    }
     return;
   }
   if (req.method === 'POST' && ['/api/login', '/api/boss/login', '/api/employee/login'].includes(pathname)) {
@@ -279,6 +461,9 @@ async function route(req, res) {
     }
     const expectedRole = pathname === '/api/boss/login' ? 'admin' : pathname === '/api/employee/login' ? 'user' : null;
     invariant(!expectedRole || row.role === expectedRole, 403, 'LOGIN_ROLE_MISMATCH', '该账号不属于此登录入口，请使用对应的老板或员工入口。');
+    const selector = body.sessionSelector;
+    invariant(selector === undefined || (pathname === '/api/employee/login' && validSessionSelector(selector)),
+      400, 'INVALID_SESSION_SELECTOR', '登录会话选择无效。');
     loginAttempts.delete(ip);
     db.cleanSessions();
     const token = newSessionToken();
@@ -287,40 +472,118 @@ async function route(req, res) {
     db.createSession({ tokenHash: digestToken(token), userId: row.id, csrfToken, expiresAt, ip, userAgent: String(req.headers['user-agent'] || '').slice(0, 500) });
     db.markLogin(row.id);
     db.audit({ actorUserId: row.id, action: 'auth.login', targetType: 'session', ip });
-    sendJson(res, 200, { ok: true }, config, { 'set-cookie': cookie(req, token, config.sessionTtlSeconds) });
+    sendJson(res, 200, { ok: true, ...(selector ? { sessionSelector: selector } : {}) }, config,
+      { 'set-cookie': cookie(req, token, config.sessionTtlSeconds, selector ? selectedCookieName(selector) : DEFAULT_SESSION_COOKIE) });
     return;
   }
 
   if (!pathname.startsWith('/api/')) {
-    if (['/', '/index.html', '/boss.html'].includes(pathname)) {
-      const destination = pathname === '/boss.html' ? '/boss' : url.searchParams.get('workbench') === '1' ? '/boss/workbench' : '/employee';
-      res.writeHead(302, { ...securityHeaders(config), location: `${destination}${url.search}` });
+    const page = pageRoute(url, config, requestIngress(req, config));
+    if (page.redirect) {
+      res.writeHead(page.status, { ...securityHeaders(config), location: page.redirect });
       res.end();
       return;
     }
-    const pages = { '/employee': '/index.html', '/boss': '/boss.html', '/boss/login': '/boss-login.html', '/boss/workbench': '/index.html' };
-    if (!serveStatic(res, config, pages[pathname] || pathname)) sendJson(res, 404, { error: { code: 'NOT_FOUND', message: '页面不存在。' } }, config);
+    if (staticAssets.serve(res, page.file || pathname)) return;
+    if (pathname.startsWith('/assets/')) {
+      sendJson(res, 404, { error: { code: 'ASSET_VERSION_NOT_FOUND', message: '页面资源版本已更新，请刷新页面。' } }, config);
+      return;
+    }
+    if (pathname === '/vendor/sortable.js') {
+      if (!serveStatic(res, { ...config, publicDir: path.join(config.rootDir, 'node_modules/sortablejs/modular') }, '/sortable.complete.esm.js')) sendJson(res, 404, { error: { code: 'NOT_FOUND', message: '看板组件未安装。' } }, config);
+      return;
+    }
+    if (!serveStatic(res, config, page.file || pathname)) sendJson(res, 404, { error: { code: 'NOT_FOUND', message: '页面不存在。' } }, config);
     return;
   }
 
   let session = requireSession(req);
+  const instruction = /^\/api\/boss\/wechat-instructions\/([0-9a-f-]{36})$/u.exec(pathname);
+  if (instruction && ['GET', 'POST'].includes(req.method)) {
+    requireAdmin(session);
+    if (req.method === 'POST') requireMutation(req, session);
+    const result = await reviewDesktopInstruction({ config, db, id: instruction[1], send: req.method === 'POST',
+      authorize() {
+        const current = refreshSession(session);
+        requireAdmin(current);
+        return activeUserFor(current);
+      },
+    });
+    sendJson(res, 200, result, config);
+    return;
+  }
+  if (await workGraphRoutes(req, res, url, session)) return;
   if (req.method === 'POST' && pathname === '/api/logout') {
     requireMutation(req, session);
     db.deleteSession(session.tokenHash);
+    closeSessionStreams(session.tokenHash);
     audit(req, session, 'auth.logout', 'session');
-    sendJson(res, 200, { ok: true }, config, { 'set-cookie': cookie(req, '', 0) });
+    sendJson(res, 200, { ok: true }, config, { 'set-cookie': cookie(req, '', 0, requestSessionCookieName(req)) });
     return;
   }
   if (req.method === 'GET' && pathname === '/api/me') {
     const usage = userUsage(session.user.id);
     sendJson(res, 200, {
+      workGraphEnabled: config.workGraphEnabled,
       user: session.user, csrfToken: session.csrfToken, usage,
-      model: config.codexModel, models: session.user.role === 'admin' ? ROOT_MODELS : [], defaultEffort: config.codexReasoningEffort,
-      efforts: [...EFFORTS], turnModes: [...TURN_MODES], codex: codex.status(),
+      model: config.codexModel, models: ROOT_MODELS, defaultEffort: defaultEffort(config, session.user),
+      efforts: [...EFFORTS], turnModes: [...TURN_MODES], codex: codex.status(), memory: memory.status(),
     }, config);
     return;
   }
 
+  const scopedMemory = pathname.match(/^\/api\/projects\/([^/]+)\/memories(?:\/([^/]+))?$/);
+  let scopeProjectId = null;
+  if (scopedMemory) {
+    const project = projectFor(session, scopedMemory[1]);
+    invariant(isPrivateProject(project), 400, 'PRIVATE_PROJECT_REQUIRED', '普通项目请使用“我的记忆”。');
+    scopeProjectId = project.id;
+  }
+  const memoryCollection = pathname === '/api/memories' || (scopedMemory && !scopedMemory[2]);
+  if (req.method === 'GET' && memoryCollection) {
+    sendJson(res, 200, { memories: memory.list(session.user.id, { scopeProjectId }), status: memory.status() }, config);
+    return;
+  }
+  if (req.method === 'POST' && memoryCollection) {
+    requireMutation(req, session);
+    const body = await readJson(req, 16 * 1024);
+    session = refreshSession(session);
+    const saved = memory.create({ userId: session.user.id, body: body.body, sourceKind: 'manual', scopeProjectId });
+    audit(req, session, 'memory.create', 'user_memory', saved.id, { version: saved.version, sourceKind: saved.sourceKind });
+    sendJson(res, 201, { memory: saved }, config);
+    return;
+  }
+  const memoryMatch = scopedMemory?.[2] ? [pathname, scopedMemory[2]] : pathname.match(/^\/api\/memories\/([^/]+)$/);
+  if (memoryMatch && req.method === 'PATCH') {
+    requireMutation(req, session);
+    const body = await readJson(req, 16 * 1024);
+    session = refreshSession(session);
+    const before = memory.get(memoryMatch[1]);
+    invariant(before?.userId === session.user.id && before.scopeProjectId === scopeProjectId, 404, 'MEMORY_NOT_FOUND', '记忆不存在。');
+    const affected = memory.dependentChatIds(before.id, session.user.id);
+    await Promise.all(affected.map((chatId) => codex.interruptAndWait(chatId)));
+    session = refreshSession(session);
+    const saved = memory.update({ id: before.id, userId: session.user.id, version: body.version, body: body.body, scopeProjectId });
+    memory.invalidateThreads([before.id]);
+    audit(req, session, 'memory.update', 'user_memory', saved.id, { version: saved.version, affectedChats: affected.length });
+    sendJson(res, 200, { memory: saved, resetChats: affected.length }, config);
+    return;
+  }
+  if (memoryMatch && req.method === 'DELETE') {
+    requireMutation(req, session);
+    const body = await readJson(req, 16 * 1024);
+    session = refreshSession(session);
+    const before = memory.get(memoryMatch[1]);
+    invariant(before?.userId === session.user.id && before.scopeProjectId === scopeProjectId, 404, 'MEMORY_NOT_FOUND', '记忆不存在。');
+    const affected = memory.dependentChatIds(before.id, session.user.id);
+    await Promise.all(affected.map((chatId) => codex.interruptAndWait(chatId)));
+    session = refreshSession(session);
+    const result = memory.delete({ id: before.id, userId: session.user.id, version: body.version, scopeProjectId });
+    memory.invalidateThreads([before.id]);
+    audit(req, session, 'memory.delete', 'user_memory', before.id, { affectedChats: affected.length });
+    sendJson(res, 200, { ...result, resetChats: affected.length }, config);
+    return;
+  }
   if (req.method === 'POST' && pathname === '/api/me/password') {
     requireMutation(req, session);
     const body = await readJson(req, 64 * 1024);
@@ -333,13 +596,13 @@ async function route(req, res) {
     db.updateUser(session.user.id, { passwordHash });
     db.deleteUserSessions(session.user.id);
     try {
-      await codex.interruptUserAndWait(session.user.id);
+      await Promise.all([codex.interruptUserAndWait(session.user.id), graphRuntime.interruptMember(session.user.id)]);
     } catch (error) {
       audit(req, session, 'password.self_change', 'user', session.user.id, { drainComplete: false });
       throw error;
     }
     audit(req, session, 'password.self_change', 'user', session.user.id, { drainComplete: true });
-    sendJson(res, 200, { ok: true, loginRequired: true }, config, { 'set-cookie': cookie(req, '', 0) });
+    sendJson(res, 200, { ok: true, loginRequired: true }, config, { 'set-cookie': cookie(req, '', 0, requestSessionCookieName(req)) });
     return;
   }
 
@@ -358,7 +621,10 @@ async function route(req, res) {
     invariant(db.listProjects(ownerId).length < projectLimit, 413, 'PROJECT_QUOTA', '已达到项目数量上限。');
     const name = shortText(body.name, '项目名称');
     const description = String(body.description || '').trim().slice(0, 1000);
-    const project = db.createProject({ userId: ownerId, slug: slugify(name), name, description });
+    const projectType = body.projectType ?? 'standard';
+    invariant(['standard', 'local_private'].includes(projectType), 400, 'INVALID_PROJECT_TYPE', '项目类型无效。');
+    if (projectType === 'local_private') requireAdmin(session);
+    const project = db.createProject({ userId: ownerId, slug: slugify(name), name, description, projectType });
     try {
       workspace.createProject(project);
       worktrees.initialize(workspace.projectRoot(project));
@@ -368,7 +634,7 @@ async function route(req, res) {
       db.deleteProject(project.id);
       throw error;
     }
-    audit(req, session, 'project.create', 'project', project.id, { ownerId, name });
+    audit(req, session, 'project.create', 'project', project.id, { ownerId, projectType });
     sendJson(res, 201, { project: projectPayload(db.getProjectForUser(project.id, ownerId)) }, config);
     return;
   }
@@ -401,6 +667,7 @@ async function route(req, res) {
     session = refreshSession(session);
     project = ownerProject(projectFor(session, match[1]));
     invariant(project.accessId === expectedAccessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已变化。');
+    invariant(body.projectType === undefined || body.projectType === project.projectType, 409, 'PROJECT_TYPE_IMMUTABLE', '项目类型创建后不可切换。');
     const updated = db.updateProject(project.id, {
       name: body.name === undefined ? project.name : shortText(body.name, '项目名称'),
       description: body.description === undefined ? project.description : String(body.description).trim().slice(0, 1000),
@@ -411,23 +678,34 @@ async function route(req, res) {
   }
   if (match && req.method === 'DELETE') {
     requireMutation(req, session);
-    const project = ownerProject(projectFor(session, match[1]));
-    invariant(!db.listProjectAccess(project.id, { activeOnly: true }).some((access) => access.accessKind === 'shared'), 409, 'PROJECT_SHARED', '请先撤销员工授权再删除项目。');
-    invariant(!db.runtimeForProject(project.id).busy && !codex.workspaceBusy(project.accessId),
-      409, 'PROJECT_BUSY', '项目仍有排队、运行或恢复中的任务，不能删除。');
-    const retained = db.listProjectAccess(project.id).filter((access) => access.accessKind === 'shared'
-      && access.status === 'revoked' && worktrees.isReusableShare({ treePath: access.treePath }));
-    invariant(retained.length === 0, 409, 'RETAINED_WORKTREES', '项目仍有撤权后保留的工作树；请先恢复授权并处理其中的修改。');
+    let project = ownerProject(projectFor(session, match[1]));
+    const checkDeletionBarriers = () => {
+      invariant(!db.listProjectAccess(project.id, { activeOnly: true }).some((access) => access.accessKind === 'shared'), 409, 'PROJECT_SHARED', '请先撤销员工授权再删除项目。');
+      invariant(!db.runtimeForProject(project.id).busy && !codex.workspaceBusy(project.accessId),
+        409, 'PROJECT_BUSY', '项目仍有排队、运行或恢复中的任务，不能删除。');
+      const retained = db.listProjectAccess(project.id).filter((access) => access.accessKind === 'shared'
+        && access.status === 'revoked' && worktrees.isReusableShare({ treePath: access.treePath }));
+      invariant(retained.length === 0, 409, 'RETAINED_WORKTREES', '项目仍有撤权后保留的工作树；请先恢复授权并处理其中的修改。');
+      invariant(!graphStore.runs({ projectId: project.id }).length, 409, 'PROJECT_WORKFLOW_HISTORY', '项目保留工作图交付历史，不能删除。');
+    };
+    checkDeletionBarriers();
     const permanent = url.searchParams.get('permanent') === '1';
     if (permanent) {
       requireAdmin(session);
       invariant(req.headers['x-confirm-project-id'] === project.id, 400, 'DELETE_CONFIRMATION_REQUIRED', '请确认永久删除项目。');
     }
+    const sourceMemories = memory.memoryIdsForSourceProject(project.id, session.user.id);
+    const affectedMemoryChats = [...new Set(sourceMemories.flatMap((id) => memory.dependentChatIds(id, session.user.id)))];
+    await Promise.all(affectedMemoryChats.map((chatId) => codex.interruptAndWait(chatId)));
+    session = refreshSession(session); project = ownerProject(projectFor(session, project.id));
+    checkDeletionBarriers();
+    memory.invalidateThreads(sourceMemories);
     const trashed = workspace.trashProject(project);
+    db.deleteProject(project.id);
     if (permanent && trashed.destination) fs.rmSync(trashed.destination, { recursive: true, force: true });
     if (permanent) trashed.recoverable = false;
-    db.deleteProject(project.id);
-    audit(req, session, 'project.trash', 'project', project.id, { name: project.name, recoverable: trashed.recoverable });
+    memory.refreshIndex(session.user.id);
+    audit(req, session, 'project.trash', 'project', project.id, { recoverable: trashed.recoverable });
     sendJson(res, 200, { ok: true, recoverable: trashed.recoverable }, config);
     return;
   }
@@ -446,19 +724,17 @@ async function route(req, res) {
     const mime = INLINE_MIME.get(extension) || 'application/octet-stream';
     const isHtmlPreview = extension === '.html' || extension === '.htm';
     const filename = path.basename(file.path);
-    let start = 0;
-    let end = file.size - 1;
-    let status = 200;
-    const range = String(req.headers.range || '');
-    if (range) {
-      const parsed = range.match(/^bytes=(\d*)-(\d*)$/);
-      invariant(parsed, 416, 'INVALID_RANGE', '文件范围请求无效。');
-      if (parsed[1]) start = Number(parsed[1]);
-      if (parsed[2]) end = Number(parsed[2]);
-      if (!parsed[1] && parsed[2]) start = Math.max(0, file.size - Number(parsed[2]));
-      invariant(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start && end < file.size, 416, 'INVALID_RANGE', '文件范围请求越界。');
-      status = 206;
+    let range;
+    try { range = parseByteRange(req.headers.range, file.size); }
+    catch (error) {
+      if (error.code !== 'INVALID_RANGE') throw error;
+      sendJson(res, 416, { error: { code: error.code, message: error.message } }, config,
+        { 'content-range': `bytes */${file.size}`, 'accept-ranges': 'bytes' });
+      return;
     }
+    const start = range?.start ?? 0;
+    const end = range?.end ?? file.size - 1;
+    const status = range ? 206 : 200;
     const body = file.buffer.subarray(start, end + 1);
     res.writeHead(status, {
       ...securityHeaders(config),
@@ -583,22 +859,49 @@ async function route(req, res) {
   match = pathname.match(/^\/api\/chats\/([^/]+)$/);
   if (match && req.method === 'GET') {
     const chat = chatFor(session, match[1]);
-    const expectedThreadId = chat.codexThreadId;
+    const expectedThreadId = chat.codexThreadId || chat.localSessionId;
     const authorize = () => {
       const currentSession = refreshSession(session);
       const currentChat = chatFor(currentSession, chat.id);
-      invariant(currentChat.codexThreadId === expectedThreadId, 409, 'THREAD_MAPPING_CHANGED', '对话线程已变化，请刷新后重试。');
+      invariant((currentChat.codexThreadId || currentChat.localSessionId) === expectedThreadId, 409, 'THREAD_MAPPING_CHANGED', '对话线程已变化，请刷新后重试。');
       return { currentSession, currentChat };
     };
     const messages = await codex.historyForChat(chat, authorize);
     const { currentSession, currentChat } = authorize();
     const task = currentChat.taskId ? taskFor(currentSession, currentChat.taskId) : null;
     sendJson(res, 200, {
-      chat: chatPayload(currentChat), task, messages,
+      chat: chatPayload(currentChat), task: task ? graphs.publicTask(task) : null, messages,
       latestTurnRun: db.getLatestTurnRunForChat(currentChat.id), latestEventId: db.getLatestTurnEventId(currentChat.id),
     }, config);
     return;
   }
+  match = pathname.match(/^\/api\/chats\/([^/]+)\/memory$/);
+  if (match && req.method === 'GET') {
+    const chat = chatFor(session, match[1]);
+    sendJson(res, 200, { settings: memory.settings(chat), references: memory.refsForChat(chat, session.user.id) }, config);
+    return;
+  }
+  if (match && req.method === 'PATCH') {
+    requireMutation(req, session);
+    let chat = chatFor(session, match[1]);
+    invariant(!codex.chatBusy(chat.id), 409, 'CHAT_RUNNING', '请等待当前任务结束后修改记忆设置。');
+    const body = await readJson(req, 16 * 1024);
+    session = refreshSession(session); chat = chatFor(session, match[1]);
+    invariant(!codex.chatBusy(chat.id), 409, 'CHAT_RUNNING', '请等待当前任务结束后修改记忆设置。');
+    const updated = memory.updateSettings(chat, body);
+    audit(req, session, 'chat.memory_settings', 'chat', chat.id, memory.settings(updated));
+    sendJson(res, 200, { chat: chatPayload(updated), settings: memory.settings(updated) }, config);
+    return;
+  }
+  match = pathname.match(/^\/api\/chats\/([^/]+)\/turn-runs\/([^/]+)\/memory-references$/);
+  if (match && req.method === 'GET') {
+    const chat = chatFor(session, match[1]);
+    const run = db.getTurnRun(match[2]);
+    invariant(run?.chatId === chat.id && run.userId === session.user.id, 403, 'TURN_FORBIDDEN', '运行不存在或不属于你。');
+    sendJson(res, 200, { references: memory.refsForTurn(run.id, session.user.id) }, config);
+    return;
+  }
+  match = pathname.match(/^\/api\/chats\/([^/]+)$/);
   if (match && req.method === 'PATCH') {
     requireMutation(req, session);
     let chat = chatFor(session, match[1]);
@@ -610,13 +913,23 @@ async function route(req, res) {
     if (body.title !== undefined) patch.title = shortText(body.title, '对话标题', 120);
     if (body.preferredMode !== undefined) patch.preferredMode = turnMode(body.preferredMode);
     if (body.fastMode !== undefined) {
+      assertStandardProject(db.getProject(chat.projectId));
+      invariant(!chat.purpose || chat.purpose === 'normal', 403, 'WORKFLOW_JOB_REQUIRED', '后台对话由调度器管理。');
       invariant(typeof body.fastMode === 'boolean', 400, 'INVALID_FAST_MODE', 'fastMode 必须是布尔值。');
       patch.fastMode = body.fastMode ? 1 : 0;
     }
-    if (body.preferredModel !== undefined) {
-      invariant(session.user.role === 'admin', 403, 'ADMIN_REQUIRED', '只有老板可以选择模型。');
+    if (body.preferredModel !== undefined || body.preferredEffort !== undefined) {
+      assertStandardProject(db.getProject(chat.projectId));
+      invariant(!chat.purpose || chat.purpose === 'normal', 403, 'WORKFLOW_JOB_REQUIRED', '后台对话由工作图调度器管理。');
       invariant(!codex.chatBusy(chat.id) && !db.listChatInputs(chat.id).length, 409, 'CHAT_RUNNING', '请等待当前任务和消息队列结束后切换模型。');
-      patch.preferredModel = validateModel(body.preferredModel);
+      if (body.preferredModel !== undefined) patch.preferredModel = validateModel(body.preferredModel);
+      if (body.preferredEffort !== undefined) patch.preferredEffort = validateEffort(body.preferredEffort);
+    }
+    if (body.controlMode !== undefined) {
+      invariant(isPrivateProject(db.getProject(chat.projectId)), 400, 'PRIVATE_PROJECT_REQUIRED', '只有隐私项目支持本地控制模式。');
+      invariant(!codex.chatBusy(chat.id) && !db.listChatInputs(chat.id).length, 409, 'CHAT_RUNNING', '请等待运行及队列结束再改变审批模式。');
+      invariant(['manual', 'auto'].includes(body.controlMode), 400, 'INVALID_CONTROL_MODE', '审批模式无效。');
+      patch.controlMode = body.controlMode;
     }
     invariant(Object.keys(patch).length > 0, 400, 'INVALID_CHAT_UPDATE', '没有可更新的对话字段。');
     const updated = db.updateChat(chat.id, patch);
@@ -628,6 +941,7 @@ async function route(req, res) {
     requireMutation(req, session);
     const chat = chatFor(session, match[1]);
     invariant(!codex.chatBusy(chat.id), 409, 'CHAT_RUNNING', '请先停止正在运行、排队或恢复中的任务。');
+    invariant(!chat.workflowJobId, 409, 'CHAT_HAS_WORKFLOW', '后台工作图对话用于恢复与审核，不可删除。');
     invariant(!db.chatHasSubmission(chat.id), 409, 'CHAT_HAS_SUBMISSION', '该对话包含不可变的任务提交证据，不能删除。');
     try { db.deleteChat(chat.id); } catch (error) { throw new HttpError(409, 'CHAT_DELETE_REJECTED', error.message); }
     audit(req, session, 'chat.delete', 'chat', chat.id);
@@ -683,18 +997,41 @@ async function route(req, res) {
     invariant(project.accessId === chat.projectAccessId, 403, 'PROJECT_ACCESS_REVOKED', '该对话对应的项目授权已撤销。');
     invariant(!codex.sharingAccesses.has(project.accessId), 409, 'WORKSPACE_BUSY', '项目正在共享，请稍后重试。');
     const mode = turnMode(body.mode, chat.preferredMode || 'execute');
+    const effort = rootEffort(config, chat, session.user, body.effort);
     if (chat.preferredMode !== mode) chat = db.updateChat(chat.id, { preferredMode: mode });
     sseHeaders(res, config);
-    const heartbeat = setInterval(() => sse(res, 'ping', { at: Date.now() }), 15_000);
-    audit(req, session, 'turn.start', 'chat', chat.id, { effort: body.effort || config.codexReasoningEffort, mode });
+    const close = () => {
+      if (res.writableEnded) return;
+      // Preserve the legacy terminal-frame contract without releasing any
+      // task content after the Web session has been revoked.
+      sse(res, 'turn_error', { code: 'AUTH_REQUIRED', message: '登录状态已失效，请重新登录。' });
+      res.end();
+    };
+    const unregister = registerSessionStream(session, close);
+    const emit = (event, data) => {
+      if (!db.getSession(session.tokenHash)) { close(); return; }
+      sse(res, event, data);
+    };
+    const heartbeat = setInterval(() => emit('ping', { at: Date.now() }), 15_000);
+    audit(req, session, 'turn.start', 'chat', chat.id, { effort, mode });
     try {
-      await codex.runTurn({ chat, project, user: session.user, prompt: body.prompt, effort: body.effort, mode, emit: (event, data) => sse(res, event, data) });
+      await codex.runTurn({ chat, project, user: session.user, prompt: body.prompt, effort, mode, emit });
     } catch (error) {
-      if (!error.turnEventEmitted) sse(res, 'turn_error', { message: error.message, code: error.code || 'TURN_FAILED' });
+      if (!error.turnEventEmitted) emit('turn_error', { message: error.message, code: error.code || 'TURN_FAILED' });
     } finally {
       clearInterval(heartbeat);
+      unregister();
       if (!res.writableEnded) res.end();
     }
+    return;
+  }
+  match = pathname.match(/^\/api\/chats\/([^/]+)\/tool-calls$/);
+  if (match && req.method === 'GET') {
+    const chat = chatFor(session, match[1]);
+    const run = url.searchParams.has('runId') ? db.getTurnRun(url.searchParams.get('runId')) : db.getLatestTurnRunForChat(chat.id);
+    invariant(!run || (run.chatId === chat.id && run.userId === session.user.id), 403, 'TURN_FORBIDDEN', '运行记录不属于此对话。');
+    const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
+    sendJson(res, 200, run ? { runId: run.id, ...codex.toolDetails.list(chat.id, run.id, after) } : { runId: null, items: [], cursor: 0, hasMore: false }, config);
     return;
   }
   match = pathname.match(/^\/api\/chats\/([^/]+)\/events$/);
@@ -719,17 +1056,20 @@ async function route(req, res) {
     let replaying = true;
     let closed = false;
     let heartbeat;
+    let unregisterSession = () => {};
     const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
+      unregisterSession();
       codex.off('turnEvent', onEvent);
       codex.off('turnLiveEvent', onLiveEvent);
     };
     const sendEvent = (event, live = false) => {
       if (closed || (!live && event.id <= lastSent) || event.turnRunId !== run.id) return;
-      const currentUser = db.getUserById(session.user.id);
+      const currentSession = db.getSession(session.tokenHash);
+      const currentUser = currentSession?.user.id === session.user.id ? currentSession.user : null;
       const currentChat = db.getChat(chat.id);
       const currentAccess = currentUser?.status === 'active' && currentChat
         ? db.getProjectForUser(currentChat.projectId, currentUser.id) : null;
@@ -752,6 +1092,7 @@ async function route(req, res) {
     const onLiveEvent = (event) => { if (!replaying) sendEvent(event, true); };
     codex.on('turnEvent', onEvent);
     codex.on('turnLiveEvent', onLiveEvent);
+    unregisterSession = registerSessionStream(session, () => { cleanup(); if (!res.writableEnded) res.end(); });
     sseHeaders(res, config);
     const waterline = db.getLatestTurnEventIdForRun(run.id);
     while (!closed && lastSent < waterline) {
@@ -764,7 +1105,10 @@ async function route(req, res) {
     if (!closed && terminal.has(db.getTurnRun(run.id)?.status)) {
       cleanup(); if (!res.writableEnded) res.end();
     } else if (!closed) {
-      heartbeat = setInterval(() => sse(res, 'ping', { at: Date.now() }), 15_000);
+      heartbeat = setInterval(() => {
+        if (!db.getSession(session.tokenHash)) { cleanup(); if (!res.writableEnded) res.end(); return; }
+        sse(res, 'ping', { at: Date.now() });
+      }, 15_000);
       req.on('close', cleanup);
     }
     return;
@@ -784,7 +1128,7 @@ async function route(req, res) {
     });
     audit(req, session, 'chat.thread_recovered', 'chat', chat.id, {
       strategy: body.action === 'reset' ? 'explicit_reset' : 'resume_retry',
-      mappingChanged: (chat.codexThreadId || null) !== (recovered.codexThreadId || null),
+      mappingChanged: (chat.codexThreadId || chat.localSessionId || null) !== (recovered.codexThreadId || recovered.localSessionId || null),
     });
     sendJson(res, 200, { chat: chatPayload(recovered), recoveries: db.listChatThreadRecoveries(chat.id) }, config);
     return;
@@ -802,11 +1146,11 @@ async function route(req, res) {
   match = pathname.match(/^\/api\/chats\/([^/]+)\/goal$/);
   if (match && req.method === 'GET') {
     const chat = chatFor(session, match[1]);
-    const expectedThreadId = chat.codexThreadId;
+    const expectedThreadId = chat.codexThreadId || chat.localSessionId;
     const authorize = () => {
       const currentSession = refreshSession(session);
       const currentChat = chatFor(currentSession, chat.id);
-      invariant(currentChat.codexThreadId === expectedThreadId, 409, 'THREAD_MAPPING_CHANGED', '对话线程已变化，请刷新后重试。');
+      invariant((currentChat.codexThreadId || currentChat.localSessionId) === expectedThreadId, 409, 'THREAD_MAPPING_CHANGED', '对话线程已变化，请刷新后重试。');
     };
     const goal = await codex.getGoal(chat, authorize);
     authorize();
@@ -827,7 +1171,7 @@ async function route(req, res) {
     session = refreshSession(session);
     chat = chatFor(session, match[1]);
     const approval = codex.resolveApproval({
-      chatId: chat.id, userId: session.user.id, approvalId: decodeURIComponent(match[2]), decision: String(body.decision || ''),
+      chatId: chat.id, userId: session.user.id, approvalId: decodeURIComponent(match[2]), decision: String(body.decision || ''), query: body.query,
     });
     audit(req, session, 'turn.approval', 'turn_approval', approval.id, { chatId: chat.id, decision: body.decision });
     sendJson(res, 200, { approval }, config);
@@ -835,7 +1179,9 @@ async function route(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/tasks') {
-    sendJson(res, 200, { tasks: db.listTasks({ userId: session.user.id }).filter((task) => db.getProjectForUser(task.projectId, session.user.id)) }, config);
+    sendJson(res, 200, { tasks: db.listTasks({ userId: session.user.id }).filter((task) => db.getProjectForUser(task.projectId, session.user.id) && (!task.workflowRunId
+      || (!['cancelled', 'superseded'].includes(graphStore.run(task.workflowRunId)?.status)
+        && db.getRoadmap(task.roadmapId)?.currentWorkflowId === task.workflowRunId))).map((task) => graphs.publicTask(task)) }, config);
     return;
   }
   match = pathname.match(/^\/api\/tasks\/([^/]+)$/);
@@ -848,6 +1194,7 @@ async function route(req, res) {
   if (match && req.method === 'POST') {
     requireMutation(req, session);
     const task = taskFor(session, match[1]);
+    if (task.workflowRunId) graphs.taskFor(task.id, session.user.id);
     invariant(['active', 'rework'].includes(task.status), 409, 'TASK_NOT_ACTIVE', '任务尚未激活、正在审核或已经通过。');
     const project = projectFor(session, task.projectId);
     invariant(!codex.sharingAccesses.has(project.accessId), 409, 'WORKSPACE_BUSY', '项目正在共享，请稍后重试。');
@@ -859,7 +1206,7 @@ async function route(req, res) {
       title: `任务 · ${task.title}`.slice(0, 120), taskId: task.id, taskVersion: task.version,
     });
     audit(req, session, 'task.chat_open', 'task', task.id, { chatId: chat.id, taskVersion: task.version });
-    sendJson(res, 200, { task, project: projectPayload(project), chat: chatPayload(chat) }, config);
+    sendJson(res, 200, { task: graphs.publicTask(task), project: projectPayload(project), chat: chatPayload(chat) }, config);
     return;
   }
   match = pathname.match(/^\/api\/tasks\/([^/]+)\/submissions$/);
@@ -914,6 +1261,7 @@ async function route(req, res) {
     const body = await readJson(req, 256 * 1024);
     session = refreshSession(session);
     const project = ownerProject(projectFor(session, String(body.projectId || '')));
+    assertStandardProject(project);
     invariant(Array.isArray(body.steps) && body.steps.length > 0 && body.steps.length <= 100, 400, 'INVALID_ROADMAP_STEPS', '路线图必须包含 1–100 个线性步骤。');
     const activeAccess = db.listProjectAccess(project.id, { activeOnly: true });
     const steps = body.steps.map((step, index) => {
@@ -953,63 +1301,30 @@ async function route(req, res) {
   match = pathname.match(/^\/api\/admin\/task-submissions\/([^/]+)\/review$/);
   if (match && req.method === 'POST') {
     requireMutation(req, session);
-    let submission = db.getSubmission(match[1]);
-    invariant(submission, 404, 'SUBMISSION_NOT_FOUND', '提交不存在。');
-    let task = db.getTask(submission.taskId);
-    invariant(task, 404, 'TASK_NOT_FOUND', '任务不存在。');
-    let project = ownerProject(projectFor(session, task.projectId));
-    const expectedOwnerAccessId = project.accessId;
+    reviews.context(match[1], session.user.id);
     const body = await readJson(req, 16 * 1024);
     session = refreshSession(session);
-    submission = db.getSubmission(match[1]);
-    invariant(submission, 404, 'SUBMISSION_NOT_FOUND', '提交不存在。');
-    task = db.getTask(submission.taskId);
-    invariant(task, 404, 'TASK_NOT_FOUND', '任务不存在。');
-    project = ownerProject(projectFor(session, task.projectId));
-    invariant(project.accessId === expectedOwnerAccessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已变化。');
-    invariant(['passed', 'rework'].includes(body.verdict), 400, 'INVALID_VERDICT', '审核结果必须是 passed 或 rework。');
-    invariant(submission.verdict === 'pending' && task.status === 'submitted' && task.version === submission.taskVersion,
-      409, 'SUBMISSION_NOT_PENDING', '提交或任务版本已变化，请刷新后重试。');
-    let delivery = null;
-    if (body.verdict === 'passed') {
-      const access = db.getProjectAccessById(submission.projectAccessId);
-      invariant(access && access.status === 'active' && access.accessKind === 'shared'
-        && access.projectId === project.id && access.userId === submission.submitterUserId,
-      409, 'SUBMISSION_ACCESS_REVOKED', '提交绑定的原项目授权已失效，不能交付。');
-      const next = task.roadmapId
-        ? db.getRoadmap(task.roadmapId)?.steps.find((candidate) => candidate.position > task.position && candidate.status === 'ready')
-        : null;
-      invariant(!next || db.getProjectForUser(next.projectId, next.assigneeUserId),
-        409, 'NEXT_ASSIGNEE_ACCESS_REVOKED', '下一任务员工的项目授权已失效，不能自动推进。');
-      requireWorkspaceIdle(project);
-      invariant(!codex.workspaceBusy(access.id), 409, 'WORKSPACE_BUSY', '员工工作树正在被 Codex 使用，请等待任务结束或先停止任务。');
-      delivery = worktrees.deliverSubmission({
-        projectRoot: workspace.projectRoot(project), treePath: access.treePath,
-        snapshotCommitSha: submission.snapshotCommitSha, snapshotTreeSha: submission.snapshotTreeSha,
-        taskId: task.id, taskVersion: submission.taskVersion,
-      });
+    let result;
+    try { result = reviews.legacy({ submissionId: match[1], ownerId: session.user.id, verdict: body.verdict }); }
+    catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, 'SUBMISSION_REVIEW_REJECTED', error.message);
     }
-    let reviewed;
-    try {
-      reviewed = db.reviewSubmission({
-        submissionId: submission.id, verdict: body.verdict,
-        deliveryCommitSha: delivery?.deliveryCommitSha || null,
-      });
-    }
-    catch (error) { throw new HttpError(409, 'SUBMISSION_REVIEW_REJECTED', error.message); }
-    if (delivery) db.touchProject(project.id);
-    audit(req, session, 'task.review', 'task_submission', submission.id, {
-      taskId: task.id, verdict: body.verdict,
-      deliveryCommitSha: delivery?.deliveryCommitSha || null, alreadyDelivered: delivery?.alreadyDelivered || false,
-    });
-    sendJson(res, 200, { submission: reviewed, task: db.getTask(task.id) }, config);
+    audit(req, session, 'task.review', 'task_submission', result.submission.id,
+      { taskId: result.task.id, verdict: body.verdict, deliveryCommitSha: result.delivery?.deliveryCommitSha || null,
+        alreadyDelivered: result.delivery?.alreadyDelivered || false });
+    sendJson(res, 200, { submission: result.submission, task: result.task }, config);
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/api/admin/token-usage') {
+    sendJson(res, 200, { ...db.tokenUsage.dashboard(Object.fromEntries(url.searchParams)), localQwen: codex.local.status() }, config);
     return;
   }
   if (req.method === 'GET' && pathname === '/api/admin/dashboard') {
-    const users = db.listUsers().map((user) => ({ ...user, usage: userUsage(user.id) }));
+    const users = db.listUsers().map((user) => ({ ...user, usage: userUsage(user.id), profile: graphStore.profile(user.id) }));
     sendJson(res, 200, {
       stats: db.stats(), codex: codex.status(), users,
-      projects: db.listAdminProjects().map(projectPayload),
+      projects: db.listAdminProjects().filter((project) => !isPrivateProject(project) || project.userId === session.user.id).map(projectPayload),
     }, config);
     return;
   }
@@ -1026,74 +1341,20 @@ async function route(req, res) {
   match = pathname.match(/^\/api\/admin\/projects\/([^/]+)\/shares$/);
   if (match && req.method === 'POST') {
     requireMutation(req, session);
-    let project = ownerProject(projectFor(session, match[1]));
-    const expectedAccessId = project.accessId;
+    const project = ownerProject(projectFor(session, match[1]));
     const body = await readJson(req, 32 * 1024);
-    session = refreshSession(session);
-    project = ownerProject(projectFor(session, match[1]));
-    invariant(project.accessId === expectedAccessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已变化。');
-    const target = db.getUserById(String(body.userId || ''));
-    invariant(target && target.role === 'user' && target.status === 'active', 404, 'EMPLOYEE_NOT_FOUND', '员工不存在或账号未启用。');
-    invariant(!db.listProjectAccess(project.id, { activeOnly: true }).some((access) => access.userId === target.id),
-      409, 'SHARE_EXISTS', '该员工已经拥有此项目的有效授权。');
-    const revoked = db.latestRevokedProjectAccess(project.id, target.id);
-    if (revoked && worktrees.isReusableShare({ treePath: revoked.treePath })) {
-      const currentUsage = userUsage(target.id);
-      const retainedUsage = workspace.projectUsage({
-        ...project, accessKind: 'shared', accessUserId: target.id,
-        accessId: revoked.id, treePath: revoked.treePath,
-      });
-      invariant(currentUsage.bytes + retainedUsage.bytes <= target.maxStorageBytes,
-        413, 'STORAGE_QUOTA', '恢复授权工作树将超过员工存储配额。');
-      const restored = db.restoreProjectAccess(revoked.id);
-      audit(req, session, 'project.share_restore', 'project_access', restored.id, { projectId: project.id, employeeId: target.id });
-      sendJson(res, 200, { access: accessPayload(restored), restored: true }, config);
-      return;
-    }
-    requireWorkspaceIdle(project);
-    codex.sharingAccesses.add(project.accessId);
-    let tree;
-    let access;
-    let snapshots;
-    const accessId = randomUUID();
-    try {
-      const authorize = () => {
-        session = refreshSession(session);
-        const current = ownerProject(projectFor(session, project.id));
-        invariant(current.accessId === expectedAccessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已变化。');
-        const employee = db.getUserById(target.id);
-        invariant(employee?.status === 'active' && employee.role === 'user', 403, 'USER_DISABLED', '员工账号已停用。');
-        invariant(!db.listProjectAccess(project.id, { activeOnly: true }).some((item) => item.userId === target.id),
-          409, 'SHARE_EXISTS', '该员工已经拥有此项目的有效授权。');
-        return employee;
-      };
-      const sources = db.listChats({ projectId: project.id, userId: project.userId });
-      tree = worktrees.createShare({ projectRoot: workspace.projectRoot(project), projectId: project.id, accessId });
-      const sharedProject = { ...project, accessKind: 'shared', accessUserId: target.id, accessId, treePath: tree.treePath };
-      snapshots = await codex.prepareSharedChats({ sources, project: sharedProject, user: target, authorize });
-      const employee = authorize();
-      const currentUsage = userUsage(target.id);
-      const snapshotUsage = workspace.projectUsage(sharedProject);
-      invariant(currentUsage.bytes + snapshotUsage.bytes <= employee.maxStorageBytes, 413, 'STORAGE_QUOTA', '授权工作树将超过员工存储配额。');
-      access = db.grantProjectAccessWithChats({
-        id: accessId, projectId: project.id, userId: target.id, treePath: tree.treePath,
-        branchName: tree.branchName, baseSha: tree.baseSha,
-      }, snapshots);
-    } catch (error) {
-      if (tree && !access) try {
-        worktrees.discardUnboundShare({ projectRoot: workspace.projectRoot(project), treePath: tree.treePath, branchName: tree.branchName });
-      } catch { /* retain unbound tree if cleanup fails; never remove owner data */ }
-      throw error;
-    } finally {
-      codex.sharingAccesses.delete(expectedAccessId);
-    }
-    audit(req, session, 'project.share_grant', 'project_access', access.id, {
-      projectId: project.id, employeeId: target.id, baseSha: tree.baseSha,
-      includedLocalChanges: tree.includedLocalChanges, untrackedFiles: tree.untrackedFiles,
-      copiedChats: snapshots.length,
-    });
-    sendJson(res, 201, { access: accessPayload(access), restored: false,
-      includedLocalChanges: tree.includedLocalChanges, copiedChats: snapshots.length }, config);
+    const authorize = () => {
+      session = refreshSession(session);
+      const current = ownerProject(projectFor(session, project.id));
+      invariant(current.accessId === project.accessId, 403, 'PROJECT_ACCESS_REVOKED', '项目授权已变化。');
+    };
+    authorize();
+    const result = await shares.grant({ project, userId: String(body.userId || ''), authorize,
+      scope: body.scope || 'files_and_history', memoryConfirmationToken: body.memoryConfirmationToken || null });
+    audit(req, session, result.restored ? 'project.share_restore' : 'project.share_grant', 'project_access', result.access.id,
+      { projectId: project.id, employeeId: result.access.userId, baseSha: result.access.baseSha,
+        copiedChats: result.copiedChats, scope: body.scope || 'files_and_history' });
+    sendJson(res, result.restored ? 200 : 201, { ...result, access: accessPayload(result.access) }, config);
     return;
   }
   match = pathname.match(/^\/api\/admin\/projects\/([^/]+)\/shares\/([^/]+)$/);
@@ -1104,11 +1365,16 @@ async function route(req, res) {
     invariant(access && access.projectId === project.id && access.accessKind === 'shared'
       && ['active', 'revoked'].includes(access.status), 404, 'SHARE_NOT_FOUND', '授权不存在。');
     if (access.status === 'active') db.revokeProjectAccess(access.id);
-    try { await codex.interruptAccessAndWait(access.id); }
+    try { await Promise.all([codex.interruptAccessAndWait(access.id), graphRuntime.interruptMember(access.userId, project.id)]); }
     catch (error) {
       if (error.code === 'TURN_DRAIN_TIMEOUT') throw new HttpError(409, 'SHARE_DRAIN_TIMEOUT', '撤权已生效，但运行尚未完全排空；工作树已保留，可稍后重试清理。');
       throw error;
     }
+    const sourceMemories = memory.memoryIdsForSourceProject(project.id, access.userId);
+    const affectedMemoryChats = [...new Set(sourceMemories.flatMap((id) => memory.dependentChatIds(id, access.userId)))];
+    await Promise.all(affectedMemoryChats.map((chatId) => codex.interruptAndWait(chatId)));
+    memory.invalidateThreads(sourceMemories);
+    memory.refreshIndex(access.userId);
     invariant(!db.runtimeForAccess(access.id).busy, 409, 'ACCESS_BUSY', '授权仍有未排空的运行时状态，工作树已保留。');
     let cleanup;
     try {
@@ -1187,7 +1453,7 @@ async function route(req, res) {
     if (patch.status === 'disabled' || patch.passwordHash) db.deleteUserSessions(target.id);
     if (patch.status === 'disabled' || patch.passwordHash || (patch.networkAccess !== undefined && patch.networkAccess !== target.networkAccess)) {
       try {
-        await codex.interruptUserAndWait(target.id);
+        await Promise.all([codex.interruptUserAndWait(target.id), graphRuntime.interruptMember(target.id)]);
       } catch (error) {
         audit(req, session, 'user.update', 'user', target.id, {
           fields: Object.keys(patch).filter((key) => key !== 'passwordHash'),
@@ -1220,6 +1486,7 @@ db.cleanSessions();
 
 const server = http.createServer(async (req, res) => {
   try {
+    requestIngress(req, config);
     await route(req, res);
   } catch (error) {
     if (res.headersSent) {
@@ -1239,13 +1506,22 @@ server.keepAliveTimeout = 65_000;
 server.listen(config.port, config.host, () => {
   log('info', 'Codex Harness Remote 已启动', { url: `http://${config.host}:${config.port}`, model: config.codexModel });
   if (db.countAdmins() === 0) log('error', '尚无超级管理员，请另开终端运行 ./bin/create-super-admin.sh');
+  if (config.workGraphDispatchEnabled) workflowScheduler.start();
+  else workflowScheduler.stop();
+  memory.start();
   codex.start().then(() => log('info', 'Codex app-server 已就绪')).catch((error) => log('error', 'Codex app-server 启动失败；首次对话会重试', { message: error.message }));
 });
 
 function shutdown(signal) {
   log('info', `收到 ${signal}，正在关闭`);
+  workflowScheduler.stop();
+  memory.stop();
   codex.stop();
-  server.close(() => { db.close(); process.exit(0); });
+  server.close(async () => {
+    await Promise.allSettled([...workflowScheduler.inFlight.values()].map(entry => entry.promise));
+    await codex.local.drain();
+    db.close(); process.exit(0);
+  });
   setTimeout(() => process.exit(1), 5000).unref();
 }
 process.on('SIGINT', () => shutdown('SIGINT'));

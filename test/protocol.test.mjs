@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -11,7 +12,7 @@ test('generated app-server schema contains every native employee workflow contra
   assert.equal(loadConfig({}).codexCliVersion, version.codexCli);
   assert.ok(read('../src/codex-client.mjs').includes('Codex 协议版本不匹配'));
   const client = read('../protocol/generated/ClientRequest.ts');
-  for (const method of ['thread/fork', 'thread/read', 'thread/goal/set', 'thread/goal/get', 'skills/list', 'turn/start', 'turn/interrupt', 'turn/steer']) {
+  for (const method of ['thread/fork', 'thread/read', 'thread/goal/set', 'thread/goal/get', 'skills/list', 'turn/start', 'turn/interrupt', 'turn/steer', 'config/read']) {
     assert.match(client, new RegExp(`"${method.replace('/', '\\/')}"`));
   }
   assert.ok(read('../protocol/generated/v2/TurnSteerParams.ts').includes('expectedTurnId: string'));
@@ -42,6 +43,23 @@ test('local launcher surfaces Codex startup failure instead of appearing hung', 
   assert.ok(read('../bin/install-mac.sh').includes('npm ci --omit=dev --ignore-scripts'));
 });
 
+test('app-server keeps a project private CODEX_HOME instead of the desktop one', () => {
+  const config = loadConfig({});
+  assert.equal(config.codexHome, path.join(config.dataDir, 'codex-home'));
+  assert.ok(!config.codexHome.endsWith(`${path.sep}.codex`));
+  const common = read('../bin/_common.sh');
+  const start = read('../bin/start-local.sh');
+  assert.ok(common.includes('$DATA_DIR_ABS/codex-home'));
+  assert.ok(!common.includes('CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"'));
+  const source = read('../src/codex-client.mjs');
+  assert.ok(source.includes('childEnv.CODEX_HOME ||= this.config.codexHome'));
+  assert.ok(source.includes("if (!this.config.searchOnly) bootstrapPrivateCodexHome"));
+  // 共用家目录必须在启动前 fail closed：shell 侧与进程侧各有一道。
+  assert.ok(common.includes('validate_codex_home()'));
+  assert.ok(start.includes('validate_codex_home'));
+  assert.ok(source.includes("error.code = 'CODEX_HOME_SHARED_WITH_DESKTOP'"));
+});
+
 test('app-server launch policy fixes the native subagent limit and Luna model', () => {
   const source = read('../src/codex-client.mjs');
   assert.ok(source.includes('agents.max_concurrent_threads_per_session'));
@@ -52,6 +70,10 @@ test('app-server launch policy fixes the native subagent limit and Luna model', 
   assert.ok(source.includes("'HOME', 'PATH', 'TMPDIR'"));
   assert.ok(!source.includes('const childEnv = { ...process.env }'));
   assert.ok(!source.match(/disabledFeatures[\s\S]{0,500}'multi_agent'/));
+  assert.ok(source.includes("'memories'"));
+  assert.ok(source.includes('memories.generate_memories=false'));
+  assert.ok(source.includes('memories.use_memories=false'));
+  assert.ok(read('../src/codex-service.mjs').includes('config: PORTAL_MEMORY_CONFIG'));
 });
 
 test('task turns discover and inject the bundled native skill', () => {
