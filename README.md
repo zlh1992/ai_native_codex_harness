@@ -16,6 +16,55 @@ Codex 的项目工具
   → 自有项目主目录 / 老板共享项目独立 Git worktree
 ```
 
+## 老板登录后使用四种模式
+
+从老板登录页进入，点顶部 **工作台**。首次使用可在输入框旁直接选模式，再选已有项目或“新建项目”。有普通对话时直接切换；运行中或有待发消息时，另开对话即可使用其他模式。
+
+| 模式 | 发送给谁 | 如何核对 |
+| --- | --- | --- |
+| Default | 当前普通对话选择的 Codex 模型 | 看工作台模型选择和实际回复。切回 Default 可继续使用原手工偏好。 |
+| Auto | Luna 在主 Agent 每次推理前选择 Astra、Sol 或 Terra | “智能路由轨迹”直接显示最近一步，展开可看每步模型、耗时与用量。该模式为实验选项。 |
+| 隐私 | 独立隐私项目配置的本地 OpenAI 兼容推理服务 | 模式栏显示引擎状态或模型 ID。进入后用文件读取工具核对结果，普通对话草稿留在原会话。云搜索单独按项目控制模式处理。 |
+| 并发对比 | 勾选的 DeepSeek、MiniMax、豆包、Codex | 一次提交同一份问题与选定材料，卡片逐路返回。在手机上可以切换提供方，刷新后可查原答及补跑记录。 |
+
+Auto 需要项目专用 Codex 和 `PORTAL_AUTO_ENABLED=true`；并发对比需要 `PANELIZE_LOCAL_DIR` 指向固定版本的执行器目录。构建、账号接入和独立开关见[老板操作指南](docs/SUPER_ADMIN_GUIDE.md)。
+
+### 在另一台服务器切到自己的模型 API
+
+**Portal 运行于 macOS，模型可以运行于同机或另一台自管服务器。** 推理服务需支持 `GET /v1/models`、`POST /v1/chat/completions`、流式 SSE 和工具调用。先在模型服务器查询实际模型 ID。若它和 Portal 分开运行，可在 Portal 的 Mac 上建立 SSH 转发，示例中远端推理服务监听自己的 8000 端口。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18000:127.0.0.1:8000 inference@model-host
+```
+
+在 Portal 仓库的 `.env` 设置以下字段。通过转发使用 18000，同机可直接填模型的回环端口。将示例模型名替换为 `/v1/models` 中的精确 ID，窗口和输出上限按模型服务的实际设置填写。
+
+```dotenv
+LOCAL_QWEN_ENABLED=true
+LOCAL_QWEN_BASE_URL=http://127.0.0.1:18000/v1
+LOCAL_QWEN_MODEL=your-served-model-id
+LOCAL_QWEN_CONTEXT_WINDOW=32768
+LOCAL_QWEN_MAX_TOKENS=4096
+```
+
+若推理服务要求 Bearer 认证，给 `LOCAL_QWEN_API_KEY_FILE` 填入 Mac 上仅运行账号可读的密钥文件绝对路径，存放在项目工作区之外。无需认证时留空。排空现有任务后运行 `./bin/stop-local.sh` 和 `./bin/start-local.sh`。检查 `/api/health` 中 `localQwen.state=ready` 及模型 ID，再从隐私项目读取一份合成测试文件，核对显示的内容并刷新对话。[隐私项目与搜索说明](docs/LOCAL_PRIVATE_PROJECTS.md)
+
+### 复验模型链路
+
+仓库提供真实 Chrome 验收。运行环境需已安装 Python 的 `playwright`、Google Chrome 及对应后端。脚本创建临时数据库、随机老板账号和合成测试项目。下面的命令只跑隐私链路，使用本机或 SSH 转发后的服务；将模型名、端口换为上面的实际配置。若有认证，同时导出 `LOCAL_QWEN_API_KEY_FILE`。
+
+```bash
+LOCAL_QWEN_BASE_URL=http://127.0.0.1:18000/v1 LOCAL_QWEN_MODEL=your-served-model-id \
+  python3 test/live/boss-modes.py --private-only --private-backend local
+```
+
+手边尚无本地模型时可显式使用 `--private-backend minimax-test`。它仅在临时验收实例中把合成测试问题、测试文件工具结果及该次模型上下文交给 MiniMax，页面标注“云端代测”。密钥从 `MINIMAX_API_KEY` 或现有 Panelize 私有密钥文件读取。正式 Portal 继续按上面的回环配置工作。一次验收全部四种模式可运行以下命令。
+
+```bash
+python3 test/live/boss-modes.py --codex "$PWD/.tools/portal-router/bin/codex" \
+  --panelize "$PANELIZE_LOCAL_DIR" --private-backend minimax-test
+```
+
 ## 当前 Mac 一键管理
 
 ```bash

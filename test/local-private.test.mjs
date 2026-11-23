@@ -29,9 +29,10 @@ export function fixture(t, env = {}) {
   return { config, db, workspace, memory, service, user, project, chat, root };
 }
 
-async function model(t, reply) {
+async function model(t, reply, authorize = () => true) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
+    if (!authorize(req)) { res.writeHead(401); res.end(); return; }
     if (req.url === '/v1/models') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: [{ id: 'test-qwen' }] })); return; }
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString()); requests.push(body);
@@ -212,4 +213,25 @@ test('failed local session resume retains mapping; explicit reset persists engin
   assert.equal(db.listChatThreadRecoveries(chat.id)[0].engine, 'qwen');
   await service.runTurn({ chat: reset, project, user, prompt: 'fresh session', mode: 'edit' });
   assert.doesNotMatch(JSON.stringify(mock.requests.at(-1).messages), /must not silently reset/);
+});
+
+test('protected local API authenticates model discovery and worker inference, including key rotation', async t => {
+  let key = crypto.randomUUID();
+  const accepted = [];
+  const mock = await model(t, () => ({delta:{content:'verified'}}), req => {
+    if (req.headers.authorization !== 'Bearer ' + key) return false;
+    accepted.push(req.url);
+    return true;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'portal-model-key-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'model.key');
+  const {service,chat,user,project} = fixture(t,{...mock.env,LOCAL_QWEN_API_KEY_FILE:file});
+  assert.equal(await service.local.probe(),false);
+  fs.writeFileSync(file,key,{mode:0o600});
+  assert.equal(await service.local.probe(),true);
+  key = crypto.randomUUID();
+  fs.writeFileSync(file,key);
+  await service.runTurn({chat,user,project,prompt:'Synthetic local request',mode:'edit'});
+  assert.deepEqual(accepted,['/v1/models','/v1/chat/completions']);
 });

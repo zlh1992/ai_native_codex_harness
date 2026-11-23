@@ -86,6 +86,25 @@ test('comparison snapshots, authorization, idempotency and independent attempts'
   assert.equal(recovered.list(f.chat.id)[0].attempts.at(-1).status, 'uncertain');
 });
 
+test('only a confirmed unsent Doubao attempt exposes a known delivery reason', async (t) => {
+  const f = fixture(t);
+  let result = { status: 'not_sent', reason: 'send_unconfirmed' };
+  const comparisons = new BossComparisons(f, async () => result);
+  comparisons.modules = {};
+  const batch = { id: randomUUID(), question: 'fixture', paths: [], providers: ['deepseek', 'doubao'] };
+  comparisons.start(f.chat, f.user, batch);
+  await Promise.all([...comparisons.active.values()].map(entry => entry.done));
+  const attempts = () => comparisons.list(f.chat.id)[0].attempts;
+  assert.deepEqual(attempts().map(row => row.reason), [null, 'send_unconfirmed']);
+  for (const next of [{ status: 'not_sent', reason: 'upstream diagnostic' },
+                      { status: 'uncertain', reason: 'send_unconfirmed' }]) {
+    result = next;
+    comparisons.retry(f.chat, f.user, batch.id, 'doubao', randomUUID());
+    await Promise.all([...comparisons.active.values()].map(entry => entry.done));
+    assert.equal(attempts().at(-1).reason, null);
+  }
+});
+
 test('recovery imports private per-request receipts once and keeps unknown usage missing', (t) => {
   const f = fixture(t),
     router = new AutoRouter(f.config, f.db);

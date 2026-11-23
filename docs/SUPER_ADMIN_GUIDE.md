@@ -102,6 +102,14 @@ npm run gate
 ### 启用与回滚
 
 - 并发对比需要在服务宿主配置 `PANELIZE_LOCAL_DIR` 指向 c7d42e905cc5011bba164368b2839e58b1128117 版 panelize_local 的根目录。按该项目原有方式配置两家服务凭据、Codex 订阅登录、Chrome 扩展及 Native Messaging。关注运行模式里的执行器可用状态，逐路投递结果以真实回执为准。
+- 豆包网页当前会在输入框下同时挂载兼容 textarea 与富文本编辑器。对固定版执行器，从 Portal 仓库运行以下命令应用输入适配，再在 Chrome 的“扩展程序”页只重新加载“Panelize Local · 豆包”。扩展在执行器宿主机打开并激活独立的 Chrome 窗口，供网页正常绘制与流式生成。远端老板可继续使用工作台，完成后可用原会话链接再次查看。补丁沿用现有扩展权限。每批仍仅点击一次发送，并核对本轮问题、回答结束信号及来源。
+
+  ```bash
+  git -C "$PANELIZE_LOCAL_DIR" apply --check "$PWD/runtime/panelize/doubao-editor.patch"
+  git -C "$PANELIZE_LOCAL_DIR" apply "$PWD/runtime/panelize/doubao-editor.patch"
+  ```
+
+  已应用的安装可用 `git -C "$PANELIZE_LOCAL_DIR" apply --reverse --check "$PWD/runtime/panelize/doubao-editor.patch"` 核对。回退时去掉末条命令中的 `--check`，然后重新加载该扩展。确认为未发出的卡片会给出控件原因；只有手动点击单独补跑才会新建尝试。
 - Auto 需要 macOS、仓库固定 Rust 工具链、在 PATH 内的 cargo 和用于编译 Codex 的开发工具。从仓库根目录运行 `bin/build-auto-runtime.sh`。默认产物路径为 `.tools/portal-router/bin/codex`。将 `CODEX_BIN` 指向产物的绝对路径，设 `PORTAL_AUTO_ENABLED=true` 后按现有服务流程重启。旧运行时自动禁用 Auto。订阅账号需要实际支持四个请求模型。
 - 用 `node runtime/auto/test-router.mjs "$CODEX_BIN"` 对编译产物执行不消耗订阅的请求级回归。`node bin/benchmark-auto.mjs "$CODEX_BIN"` 使用真实订阅运行 30 份合成任务的三组对照，只输出测量元数据。
 - 对比和 Auto 分别通过清空 `PANELIZE_LOCAL_DIR`、设 `PORTAL_AUTO_ENABLED=false` 关闭。恢复原 CODEX_BIN 后重启即可使用原运行时。关闭功能前先结束运行中的任务。历史批次仍可在原会话查看，普通对话可切回 Default。

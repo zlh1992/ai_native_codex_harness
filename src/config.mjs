@@ -39,6 +39,7 @@ export function loadConfig(env = process.env) {
     panelizeRoot: env.PANELIZE_LOCAL_DIR || null,
     localQwenEnabled: bool(env.LOCAL_QWEN_ENABLED, false),
     localQwenBaseUrl: localModelUrl(env.LOCAL_QWEN_BASE_URL),
+    localQwenKeyFile: env.LOCAL_QWEN_API_KEY_FILE ? resolved(env.LOCAL_QWEN_API_KEY_FILE) : null,
     // The adapter accepts the configured local OpenAI-compatible Qwen model.
     localQwenModel: String(env.LOCAL_QWEN_MODEL || 'Qwen3.8-Flash-Next-oQ5e-mtp'),
     localQwenContextWindow: integer(env.LOCAL_QWEN_CONTEXT_WINDOW, 262144, 4096),

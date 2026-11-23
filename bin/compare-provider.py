@@ -68,10 +68,14 @@ if __name__ == '__main__':
         detail = str(exc)
         if isinstance(exc, subprocess.CalledProcessError):
             detail = (exc.stderr or '') + (exc.stdout or '')
+        unsent = next((code for fragment, code in (
+            ('未找到输入框', 'no_editor'), ('豆包新标签页未就绪', 'tab_unready'),
+            ('未确认填充内容', 'send_unconfirmed'), ('填充失败', 'fill_failed'),
+            ('新会话已有消息', 'existing_content')) if detail.startswith(fragment)), None)
         if any(word in detail.lower() for word in ('insufficient balance', 'quota exceeded', 'insufficient_quota', '额度不足')):
             result = dict(status='quota_exhausted')
-        elif any(word in detail for word in ('未找到输入框', '豆包新标签页未就绪', '未确认填充内容', '填充失败', '新会话已有消息')):
-            result = dict(status='not_sent')
+        elif sys.argv[1] == 'doubao' and isinstance(exc, ValueError) and unsent:
+            result = dict(status='not_sent', reason=unsent)
         elif '豆包扩展未连接' in detail:
             result = dict(status='awaiting_connection')
         elif isinstance(exc, FileNotFoundError) or str(exc).startswith('请配置 '):

@@ -1,0 +1,101 @@
+--- a/extension/doubao.js
++++ b/extension/doubao.js
+@@ -9,5 +9,5 @@
+ function currentAnswer(query) {
+   const row = [...document.querySelectorAll(promptRows)].find(el =>
+-    visible(el) && [el, ...el.querySelectorAll('[data-testid="message_text_content"], [class*="markdown"]')].some(n => norm(n.innerText) === norm(query)));
++    visible(el) && [el, ...el.querySelectorAll('[data-testid="message_text_content"], [class*="markdown"]')].some(n => norm(n.innerText || n.textContent) === norm(query)));
+   if (!row) return null;
+   const reply = [...document.querySelectorAll(replyRows)].find(el =>
+@@ -18,24 +18,63 @@
+   const copy = [...container.querySelectorAll('button,[role="button"],[data-testid]')].some(el =>
+     /copy|复制/i.test([el.dataset.testid, el.title, el.getAttribute('aria-label')].join(' ')));
+-  return {text: body?.innerText?.trim(), copy};
++  const text = (body?.innerText || body?.textContent || '').trim();
++  return {text, copy};
+ }
+
+ async function ask({query, deadline}) {
+   if (Date.now() >= deadline) throw new Error('任务已过期');
+-  let input;
+-  while (!(input = findVisible(['[data-testid="chat_input_input"]:is(textarea,[contenteditable="true"])',...doubaoInputs])) && Date.now() < Math.min(deadline, started + 20000)) await delay(300);
+-  if (!input) throw new Error('未找到输入框，请在此 Chrome profile 登录豆包');
+-  if (document.querySelector(promptRows) || norm(input.value || input.innerText))
++  // The fallback textarea and the actual Tiptap editor overlap during hydration.
++  const editors = ['.tiptap.ProseMirror[contenteditable="true"]',
++    '[data-testid="chat_input_input"]:is(textarea,[contenteditable="true"])', ...doubaoInputs];
++  const readyBy = Math.min(deadline, Date.now() + 30000);
++  let input, stableSince = 0;
++  while (Date.now() < readyBy) {
++    const current = findVisible(editors);
++    if (input !== current) { input = current; stableSince = Date.now(); }
++    if (input && Date.now() - stableSince >= (input.isContentEditable ? 550 : 13000)) break;
++    await delay(150);
++  }
++  if (!input?.isConnected) throw new Error('未找到输入框，请检查豆包新标签页');
++  function value(el) {
++    if (!el) return '';
++    if (typeof el.value === 'string') return norm(el.value);
++    // innerText can be empty in a background tab while the editor has text.
++    const paragraphs = [...el.querySelectorAll('p')];
++    return norm(el.innerText || (paragraphs.length ? paragraphs.map(p => p.textContent).join(' ') : el.textContent));
++  }
++  if (document.querySelector(promptRows) || value(input))
+     throw new Error('新会话已有消息或草稿，请检查新标签页');
+-  if (!injectTextIntoElement(input, query, 'doubao')) throw new Error('填充失败');
++
++  // Tiptap handles paste in its editor transaction, including in a background
++  // tab. Its selection can be unavailable to document.execCommand there.
++  function fill(input) {
++    let pasted = false;
++    if (input.matches('.tiptap.ProseMirror')) {
++      const data = new DataTransfer();
++      data.setData('text/plain', query);
++      pasted = !input.dispatchEvent(new ClipboardEvent('paste', {
++        clipboardData: data, bubbles: true, cancelable: true, composed: true
++      }));
++    }
++    if (!pasted && !value(input) && !injectTextIntoElement(input, query, 'doubao'))
++      throw new Error('填充失败');
++  }
++  fill(input);
+   let send;
+-  for (let i = 0; i < 30 && Date.now() < deadline; i++) {
++  const confirmBy = Math.min(deadline, Date.now() + 15000);
++  while (Date.now() < confirmBy) {
++    const current = findVisible(editors);
++    if (current && current !== input && !document.querySelector(promptRows) && !value(current)) {
++      input = current;
++      fill(current);
++    }
+     send = findVisible(['#flow-end-msg-send','button[data-testid="send-button"]','[data-testid="chat_input_send_button"]']) ||
+       window.ButtonFinderUtils.findButton([{type:'aria',textKey:'send'},{type:'text',textKey:'send'}]);
+-    if (visible(send) && !send.disabled && send.getAttribute('aria-disabled') !== 'true') break;
++    if (current && value(current) === norm(query) && visible(send) && !send.disabled &&
++        send.getAttribute('aria-disabled') !== 'true' && !document.querySelector(promptRows)) break;
+     send = null;
+     await delay(150);
+   }
+-  if (!send || Date.now() >= deadline || norm(input.value || input.innerText) !== norm(query)) throw new Error('未确认填充内容或发送按钮');
++  if (!send || Date.now() >= deadline) throw new Error('未确认填充内容或发送按钮');
+   send.click();
+   let last = '', changed = 0, sawBusy = false;
+@@ -51,5 +90,4 @@
+   throw new Error('已尝试发送，未观察到本轮完成信号；请检查保留的标签页');
+ }
+-const started = Date.now();
+ chrome.runtime.onMessage.addListener((job, sender, respond) => {
+   if (sender.id !== chrome.runtime.id) return;
+--- a/extension/worker.js
++++ b/extension/worker.js
+@@ -3,5 +3,9 @@
+
+ async function compare(job) {
+-  const tab = await chrome.tabs.create({url: 'https://www.doubao.com/chat/', active: false});
++  // Doubao defers rendering and reply finalization in a hidden tab.
++  // Activate a dedicated window on the execution host so the page can run.
++  const win = await chrome.windows.create({url: 'https://www.doubao.com/chat/', focused: true, type: 'normal'});
++  const [tab] = await chrome.tabs.query({active: true, windowId: win.id});
++  if (!tab) throw new Error('豆包新标签页未就绪');
+   for (let i = 0; i < 100 && Date.now() < job.deadline; i++) {
+     let ready;

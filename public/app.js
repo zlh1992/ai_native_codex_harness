@@ -31,7 +31,7 @@ const taskClock = new SelectionClock();
 const routeClock = new SelectionClock();
 const fileClock = new SelectionClock();
 const sessionClient = createSessionClient({ getCsrf: () => state.csrf, onExpired: showLogin });
-const bossModes = initBossModes({state,api,toast,selectProject,selectChat,loadProjects,loadChats,refreshModels:updateModelSelect});
+const bossModes = initBossModes({state,api,toast,selectProject,selectChat,loadProjects,loadChats,refreshModels:()=>setComposer(Boolean(state.selectedChat))});
 const sessionChanges = watchSession(bootstrap);
 let checkingSession = false;
 let taskBoard;
@@ -220,6 +220,7 @@ async function restoreSession() {
   $('#codex-status').classList.toggle('online', data.codex.ready);
   $('#boss-nav').classList.toggle('hidden', data.user.role !== 'admin');
   state.codexCapacity = data.codex;
+  if (typeof bossModes !== 'undefined') bossModes.update();
   state.memoryStatus = data.memory;
   state.maxConcurrentTurns = data.codex.maxRootTurns || 11;
   updateConcurrencyIndicator();
@@ -525,14 +526,14 @@ function renderMessages(messages) {
   const root = $('#message-list');
   if (!messages.length) {
     renderPlanDiff();
-    root.innerHTML = `<div class="welcome-message"><span class="mark">C</span><h3>${state.selectedProject ? '准备开始构建。' : '从一个项目开始。'}</h3><p>${state.selectedProject?.projectType === 'local_private' ? '本机 Qwen 将在此隐私项目中工作；对话和记忆不发送给 Codex。云端搜索按当前确认策略单独处理。' : state.selectedProject ? '描述目标、错误或想修改的功能，Codex 会直接在这个隔离项目中工作。' : '创建或选择项目，再新建对话。Codex 会在隔离的本机目录中读取、编写和验证代码。'}</p></div>`;
+    root.innerHTML = `<div class="welcome-message"><span class="mark">C</span><h3>${state.selectedProject ? '准备开始构建。' : '从一个项目开始。'}</h3><p>${state.selectedProject?.projectType === 'local_private' ? '此项目使用配置的隐私模型服务。云端搜索按当前确认策略单独处理。' : state.selectedProject ? '描述目标、错误或想修改的功能，Codex 会直接在这个隔离项目中工作。' : '创建或选择项目，再新建对话。Codex 会在隔离的本机目录中读取、编写和验证代码。'}</p></div>`;
   } else {
     root.innerHTML = messages.map(messageHtml).join('');
     const snapshot = [...messages].reverse().find((message) => message.role === 'assistant' && message.metadata);
     renderPlanDiff(snapshot?.metadata?.plan || [], snapshot?.metadata?.diffSnapshot || '');
   }
   if (state.selectedChat?.threadState === 'resume_failed') {
-    root.insertAdjacentHTML('afterbegin', `<article class="message error thread-recovery"><div class="message-label">THREAD RECOVERY</div><div class="message-body"><p>原 ${state.selectedProject?.projectType === 'local_private' ? 'Qwen 本地会话' : 'Codex 线程'}暂时无法恢复，映射和本地历史均已保留。</p><small>${escapeHtml(state.selectedChat.threadError || '')}</small><div class="message-actions"><button class="secondary" data-thread-recovery="retry">重试原线程</button><button class="danger-button" data-thread-recovery="reset">确认并新建空白线程</button></div></div></article>`);
+    root.insertAdjacentHTML('afterbegin', `<article class="message error thread-recovery"><div class="message-label">THREAD RECOVERY</div><div class="message-body"><p>原 ${state.selectedProject?.projectType === 'local_private' ? '隐私项目会话' : 'Codex 线程'}暂时无法恢复，映射和本地历史均已保留。</p><small>${escapeHtml(state.selectedChat.threadError || '')}</small><div class="message-actions"><button class="secondary" data-thread-recovery="retry">重试原线程</button><button class="danger-button" data-thread-recovery="reset">确认并新建空白线程</button></div></div></article>`);
   }
   root.scrollTop = root.scrollHeight;
 }
@@ -565,7 +566,7 @@ function updateConcurrencyIndicator() {
   const active = state.runningTurns.size;
   const local = state.selectedProject?.projectType === 'local_private';
   const runtime = state.codexCapacity?.runtimes?.qwen;
-  $('#codex-status').innerHTML = local ? `<i></i> 本地 Qwen · ${escapeHtml(({ ready: '在线', starting: '连接中', disabled: '未启用', unavailable: '不可用' })[runtime?.state] || '待检查')}` : `<i></i> Codex · ${active}/${state.maxConcurrentTurns}`;
+  $('#codex-status').innerHTML = local ? `<i></i> 隐私引擎 · ${escapeHtml(({ ready: '在线', starting: '连接中', disabled: '未启用', unavailable: '不可用' })[runtime?.state] || '待检查')}` : `<i></i> Codex · ${active}/${state.maxConcurrentTurns}`;
   $('#codex-status').classList.toggle('online', local ? runtime?.state === 'ready' : Boolean(state.codexCapacity?.ready));
 }
 
@@ -581,9 +582,10 @@ function setComposer(enabled) {
     && state.selectedChat.threadState !== 'resume_failed' && flow.canWork;
   renderTaskNotice(flow);
   $('#prompt-input').disabled = !usable;
-  $('#send-button').disabled = !usable || state.queueSending || Boolean(state.modelSaving);
+  const privateDisabled = state.selectedProject?.projectType === 'local_private' && state.codexCapacity?.runtimes?.qwen?.enabled === false;
+  $('#send-button').disabled = privateDisabled || !usable || state.queueSending || Boolean(state.modelSaving);
   $('#send-button').setAttribute('aria-label', selectedChatRunning() ? '加入消息队列' : '发送消息');
-  $('#prompt-input').placeholder = selectedChatRunning() ? '继续输入，发送后排队…' : state.selectedProject?.projectType === 'local_private' ? '告诉本地 Qwen 你想完成什么…' : state.selectedChat?.workbenchMode === 'compare' ? '输入要同时发送给所选助手的问题…' : '告诉 Codex 你想构建什么…';
+  $('#prompt-input').placeholder = selectedChatRunning() ? '继续输入，发送后排队…' : state.selectedProject?.projectType === 'local_private' ? '输入要交给隐私项目引擎的问题…' : state.selectedChat?.workbenchMode === 'compare' ? '输入要同时发送给所选助手的问题…' : '告诉 Codex 你想构建什么…';
   renderInputQueue();
   $('#stop-turn').classList.toggle('hidden', !selectedChatRunning());
   $('#composer-context').textContent = state.selectedChat
@@ -750,7 +752,7 @@ async function resumePersistedTurn(chatData) {
   if (!run || state.runningTurns.has(chatData.chat.id)) return state.runningTurns.get(chatData.chat.id) || null;
   const entry = {
     chatId: chatData.chat.id, projectId: chatData.chat.projectId, prompt: '', mode: run.mode || chatData.chat.preferredMode || 'execute', text: '',
-    engineLabel: state.projects?.find(project => project.id === chatData.chat.projectId)?.projectType === 'local_private' ? '本地 Qwen' : 'Codex',
+    engineLabel: state.projects?.find(project => project.id === chatData.chat.projectId)?.projectType === 'local_private' ? (state.codexCapacity?.runtimes?.qwen?.model || '隐私引擎') : 'Codex',
     events: [], approvals: [], plan: [], diff: '', statusText: '正在恢复任务事件…', lastEventId: 0,
     turnRunId: run.id, recovered: true,
     controller: new AbortController(), sessionEpoch: sessionClient.generation(),
@@ -1506,6 +1508,7 @@ $('#new-chat').addEventListener('click', () => {
 
 $('#composer').addEventListener('submit', (event) => {
   event.preventDefault();
+  if ($('#send-button').disabled) return;
   void (state.selectedChat?.workbenchMode==='compare' ? bossModes.send() : submitQueuedInput()).catch((error) => toast(error.message, 'error'));
 });
 $('#input-queue').addEventListener('click', async (event) => {
@@ -1656,7 +1659,7 @@ function updateModelSelect() {
   const select = $('#model-select');
   select.classList.toggle('hidden', local);
   $('#model-badge').classList.toggle('hidden', !local);
-  if (local) $('#model-badge').textContent = `${state.codexCapacity?.runtimes?.qwen?.model || 'Qwen'} · DSH · 不可分享`;
+  if (local) $('#model-badge').textContent = `${state.codexCapacity?.runtimes?.qwen?.model || '隐私引擎'} · DSH · 不可分享`;
   $('#local-control-label').classList.toggle('hidden', !local);
   $('#local-control').value = state.selectedChat?.controlMode || 'manual';
   $('#local-control').disabled = !state.selectedChat || selectedChatRunning();

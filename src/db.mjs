@@ -375,6 +375,7 @@ export class HarnessDatabase {
       );
       CREATE INDEX IF NOT EXISTS compare_batch ON compare_attempts(batch_id);
     `);
+    this.#ensureColumn('compare_attempts', 'reason', 'TEXT');
     this.#ensureColumn('chats', 'workbench_mode', "TEXT NOT NULL DEFAULT 'default'");
     this.#ensureColumn('chats', 'fast_mode', 'INTEGER NOT NULL DEFAULT 0');
     this.#ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');

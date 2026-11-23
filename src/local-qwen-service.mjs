@@ -30,9 +30,22 @@ export class LocalQwenService extends EventEmitter {
   isReady() { return this.config.localQwenEnabled; }
   status() { return { state: this.modelState, enabled: this.config.localQwenEnabled, model: this.config.localQwenModel, activeTurns: this.globalActive, pendingTurns: this.globalPending }; }
   start() { if (this.isReady()) void this.probe(); }
+
+  modelKey() {
+    if (!this.config.localQwenKeyFile) return null;
+    try {
+      const key = fs.readFileSync(this.config.localQwenKeyFile, 'utf8').trim();
+      if (key && !/\s/.test(key)) return key;
+    } catch { /* Keep credential contents and operator paths out of diagnostics. */ }
+    throw new HttpError(503, 'LOCAL_MODEL_KEY_UNAVAILABLE', '无法读取本地模型服务的认证密钥。');
+  }
   async probe() {
     try {
-      const res = await fetch(`${this.config.localQwenBaseUrl}/models`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      const key = this.modelKey();
+      const res = await fetch(`${this.config.localQwenBaseUrl}/models`, {
+        headers: key ? { Authorization: 'Bearer ' + key } : {},
+        redirect: 'error', signal: AbortSignal.timeout(3000),
+      });
       const body = await res.json();
       this.modelState = res.ok && body.data?.some((m) => m.id === this.config.localQwenModel) ? 'ready' : 'unavailable';
     } catch { this.modelState = 'unavailable'; }
@@ -143,7 +156,7 @@ export class LocalQwenService extends EventEmitter {
       + ` (allow network-outbound (remote ip "localhost:${endpoint.port || 80}"))`;
     const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, process.execPath, path.join(this.config.rootDir, 'src/local-dsh-worker.mjs')], {
       cwd: sessionRoot, env: { PATH: '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', HOME: sessionRoot, TMPDIR: sessionRoot,
-        LANG: 'en_US.UTF-8', PORTAL_LOCAL_MODEL_KEY: 'local-only', DSH_TELEMETRY_MODE: 'DISABLED' }, stdio: ['pipe', 'pipe', 'pipe'],
+        LANG: 'en_US.UTF-8', PORTAL_LOCAL_MODEL_KEY: this.modelKey() || 'local-only', DSH_TELEMETRY_MODE: 'DISABLED' }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     const send = (data) => { if (child.stdin.writable) child.stdin.write(`${JSON.stringify(data)}\n`); };
     let readyResolve, readyReject, runResolve, runReject;

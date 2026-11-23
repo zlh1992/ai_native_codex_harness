@@ -1,5 +1,7 @@
 # 实施报告索引
 
+- [2026-11-23 老板登录四模式实测与本地 API 切换](2026-11-23-boss-login-four-mode-acceptance.md)
+
 - [2026-11-23 老板四模式、原生逐步路由与速度对照](2026-11-23-boss-modes.md)
 
 - [2026-11-23 team_member 合并微信任务控制分支](2026-11-23-team-member-wechat-merge.md)

@@ -147,3 +147,5 @@ Fast 和项目归档分别通过幂等 ADD COLUMN 增加 chats.fast_mode 与 pro
 compare_batches 将幂等键绑定到对话、目标、有序材料清单和问题摘要。私有 SQLite 输入快照由批次号引用。compare_attempts 每次补跑另建记录，重启后遗留运行标记转为 uncertain，恢复操作不外发。聊天级 SSE 仅传变更提示，浏览器在同一鉴权域读取答案。
 
 Auto 使用每实例独立私有目录，按原生 thread 写入结构化回执，由 Portal 按 run 和请求 ID 导入 auto_decisions 与用量账本。服务器恢复时导入遗留回执，旧实例的注册不会激活新请求。业务数据随对话清理，用量按现有账本保留。
+
+豆包尝试确认尚未发出时，compare_attempts.reason 可以保存已知的输入框、发送控件或新会话状态枚举。旧记录为空，未识别的供应商诊断丢弃。移动端初始显示最早完成的回答，手动选定的提供方在本页批次更新期间保留。

@@ -9,6 +9,13 @@ const labels = {
   awaiting_connection: '等待连接',
   stopped_uncertain: '已停止等待，外部投递状态不确定',
 };
+const deliveryReasons = {
+  no_editor: '新标签页没有可用输入框，请检查豆包登录状态。',
+  tab_unready: '豆包新标签页未就绪，请检查 Chrome 中的页面与扩展。',
+  send_unconfirmed: '未确认输入内容或发送按钮，请检查新开的豆包窗口。',
+  fill_failed: '豆包输入框未接受内容，请检查新开的窗口。',
+  existing_content: '新会话已有草稿或消息，已保留原内容。',
+};
 const executors = {
   deepseek: 'DeepSeek Harness',
   minimax: 'Claude Code · MiniMax 套餐',
@@ -34,8 +41,8 @@ export function initBossModes({
     stream,
     generation = 0,
     lastRequest = 0,
-    pending,
-    activeTarget = 'deepseek';
+    pending;
+  const selectedTargets = new Map();
   const retryIds = new Map(),
     materialDrafts = new Map();
   function button(label, click) {
@@ -77,14 +84,19 @@ export function initBossModes({
       tabs.className = 'compare-tabs';
       tabs.setAttribute('aria-label', '查看提供方');
       const providers = [...new Set(batch.attempts.map((a) => a.target))];
-      for (const target of providers) tabs.add(new Option(names[target], target));
-      tabs.value = providers.includes(activeTarget) ? activeTarget : providers[0];
+      for (const target of providers) {
+        const last = batch.attempts.filter((attempt) => attempt.target === target).at(-1);
+        tabs.add(new Option(names[target] + ' · ' + labels[last.status], target));
+      }
+      const firstAnswer = batch.attempts.filter((attempt) => attempt.status === 'completed')
+        .sort((a, b) => a.finished - b.finished)[0];
+      tabs.value = selectedTargets.get(batch.id) || firstAnswer?.target || providers[0];
       const select = () => {
         for (const card of cards.children)
           card.classList.toggle('mobile-selected', card.dataset.target === tabs.value);
       };
       tabs.onchange = () => {
-        activeTarget = tabs.value;
+        selectedTargets.set(batch.id, tabs.value);
         select();
       };
       for (const target of providers) {
@@ -100,6 +112,9 @@ export function initBossModes({
               `第 ${index + 1} 次 · ${labels[a.status]} · ${a.requested || '网页未披露'}${a.finished ? ' · ' + ((a.finished - a.started) / 1000).toFixed(1) + ' 秒' : ''}`,
             ),
           );
+          if (Object.hasOwn(deliveryReasons, a.reason)) {
+            card.append(el('small', deliveryReasons[a.reason]));
+          }
           if (a.actual) card.append(el('small', '上游报告模型 ' + a.actual));
           if (a.answer) card.append(el('pre', a.answer));
           if (a.source) {
@@ -139,8 +154,10 @@ export function initBossModes({
     const version = ++routeVersion;
     clearTimeout(routeTimer);
     const panel = $('#route-board'),
-      list = panel.querySelector('ol');
+      list = panel.querySelector('ol'),
+      latest = panel.querySelector('#route-latest');
     panel.hidden = !chatId;
+    latest.textContent = chatId ? '等待路由记录' : '';
     list.replaceChildren();
     if (!chatId) return;
     const refresh = async () => {
@@ -176,8 +193,17 @@ export function initBossModes({
             );
           }),
         );
+        const last = steps.at(-1);
+        if (last) {
+          const status = last.kind === 'classification' ? '已选定' : last.failed ? '请求失败' : '已返回';
+          const summary = '第 ' + step + ' 步 · ' + last.model + ' · ' + status;
+          if (latest.textContent !== summary) latest.textContent = summary;
+        }
       } catch (error) {
-        if (version === routeVersion) list.replaceChildren(el('li', error.message));
+        if (version === routeVersion) {
+          latest.textContent = '轨迹暂不可用';
+          list.replaceChildren(el('li', error.message));
+        }
       }
       if (version === routeVersion) routeTimer = setTimeout(refresh, 1800);
     };
@@ -188,9 +214,12 @@ export function initBossModes({
       chat = state.selectedChat,
       local = state.selectedProject?.projectType === 'local_private';
     mode.parentElement.hidden = !boss;
-    mode.value = local ? 'privacy' : chat?.workbenchMode || 'default';
-    mode.querySelector('[value=compare]').disabled = local || !state.bossModes?.compare || !chat || !!chat.taskId;
-    mode.querySelector('[value=auto]').disabled = local || !state.bossModes?.auto || !chat || !!chat.taskId;
+    mode.value = local ? 'privacy' : chat ? chat.workbenchMode || 'default' : '';
+    const runtime = state.codexCapacity?.runtimes?.qwen;
+    const privateState = { disabled: '引擎未启用', unavailable: '引擎不可用', starting: '连接中', ready: runtime?.model };
+    mode.querySelector('[value=privacy]').textContent = '隐私 · ' + (privateState[runtime?.state] || '本机推理');
+    mode.querySelector('[value=compare]').disabled = local || !state.bossModes?.compare || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
+    mode.querySelector('[value=auto]').disabled = local || !state.bossModes?.auto || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
     const auto = boss && !local && chat?.workbenchMode === 'auto';
     mode.querySelector('[value=auto]').textContent = state.bossModes?.auto
       ? 'Auto · 智能路由（实验）'
@@ -216,6 +245,7 @@ export function initBossModes({
     activeChat = id;
     pending = null;
     retryIds.clear();
+    selectedTargets.clear();
     board.replaceChildren();
     const draft = materialDrafts.get(id);
     $('#compare-paths').value = draft?.paths || '';
@@ -237,22 +267,25 @@ export function initBossModes({
     update();
     try {
       if (
-        selected === 'privacy' ||
+        !chat || selected === 'privacy' ||
         (state.selectedProject?.projectType === 'local_private' && selected === 'default')
       ) {
         const wantPrivate = selected === 'privacy',
           picker = $('#mode-project');
         picker.replaceChildren(
           ...state.projects
-            .filter((p) => (p.projectType === 'local_private') === wantPrivate && p.accessKind === 'owner')
+            .filter((p) => !p.archived && (p.projectType === 'local_private') === wantPrivate && p.accessKind === 'owner')
             .map((p) => new Option(p.name, p.id)),
         );
         picker.add(new Option('新建项目…', 'new'));
+        if ([...picker.options].some(option => option.value === state.selectedProject?.id)) picker.value = state.selectedProject.id;
+        const titles = { default: 'Default 对话', auto: 'Auto 智能路由', compare: '并发对比', privacy: '隐私对话' };
+        $('#mode-project-title').textContent = titles[selected] + ' · 选择项目';
+        $('#mode-project-dialog').dataset.mode = selected;
         $('#mode-project-dialog').dataset.type = wantPrivate ? 'local_private' : 'standard';
         $('#mode-project-dialog').showModal();
         return;
       }
-      if (!chat) throw new Error('请先选择对话。');
       mode.disabled = true;
       const data = await api('/api/chats/' + chat.id, { method: 'PATCH', body: { workbenchMode: selected } });
       const cached = state.chats.find((c) => c.id === chat.id);
@@ -271,7 +304,7 @@ export function initBossModes({
   $('#mode-project-open').onclick = async () => {
     const dialog = $('#mode-project-dialog'),
       id = $('#mode-project').value,
-      type = dialog.dataset.type;
+      type = dialog.dataset.type, wanted = dialog.dataset.mode;
     dialog.close();
     try {
       let project = state.projects.find((p) => p.id === id);
@@ -288,9 +321,14 @@ export function initBossModes({
         await loadProjects();
       }
       if (!project || !(await selectProject(project))) return;
-      const chat =
-        state.chats.find((c) => c.purpose === 'normal' && !c.taskId) ||
-        (await api('/api/projects/' + project.id + '/chats', { method: 'POST', body: { title: '新对话' } })).chat;
+      let chat = state.chats.find(c => c.purpose === 'normal' && !c.taskId &&
+        (wanted === 'privacy' || (c.workbenchMode || 'default') === wanted));
+      if (!chat) {
+        chat = (await api('/api/projects/' + project.id + '/chats', {method:'POST',body:{title:'新对话'}})).chat;
+        if (wanted === 'auto' || wanted === 'compare') {
+          chat = (await api('/api/chats/' + chat.id, {method:'PATCH',body:{workbenchMode:wanted}})).chat;
+        }
+      }
       if (state.selectedProject?.id === project.id) {
         await loadChats();
         await selectChat(chat);

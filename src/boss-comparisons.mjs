@@ -12,6 +12,8 @@ export const targets = Object.freeze({
 const uid = /^[a-f0-9-]{36}$/i;
 const maxInput = 120_000;
 
+const doubaoReasons = new Set(['no_editor', 'tab_unready', 'send_unconfirmed', 'fill_failed', 'existing_content']);
+
 export class BossComparisons extends EventEmitter {
   constructor({ db, workspace, config }, worker = runCompareWorker) {
     super();
@@ -69,7 +71,7 @@ export class BossComparisons extends EventEmitter {
         paths: JSON.parse(row.paths),
         attempts: this.sql
           .prepare(
-            'SELECT id,target,requested,status,answer,actual,source,started,finished FROM compare_attempts WHERE batch_id=? ORDER BY rowid',
+            'SELECT id,target,requested,status,reason,answer,actual,source,started,finished FROM compare_attempts WHERE batch_id=? ORDER BY rowid',
           )
           .all(row.id),
       }));
@@ -233,9 +235,11 @@ export class BossComparisons extends EventEmitter {
             ? status
             : 'uncertain';
         this.sql
-          .prepare('UPDATE compare_attempts SET status=?,answer=?,actual=?,source=?,finished=? WHERE id=?')
+          .prepare('UPDATE compare_attempts SET status=?,reason=?,answer=?,actual=?,source=?,finished=? WHERE id=?')
           .run(
             finalStatus,
+            job.target === 'doubao' && finalStatus === 'not_sent' &&
+              doubaoReasons.has(result.reason) ? result.reason : null,
             ok ? result.answer : null,
             ok && Array.isArray(result.actual) ? result.actual.join(', ') : null,
             ok && job.target === 'doubao' && /^https:\/\/www\.doubao\.com\/chat\//.test(result.source)

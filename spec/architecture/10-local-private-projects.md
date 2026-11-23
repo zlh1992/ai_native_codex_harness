@@ -17,6 +17,7 @@ Portal 保留同一 HTTP/SSE、文件工作台和队列。`AgentRuntimeService` 
 ## 本地模型与 Agent 边界
 
 - `LOCAL_QWEN_ENABLED` 默认 false。当前安装的模型是 Qwen。URL 只接受明确 HTTP 回环主机 `127.0.0.1` 或 `::1`；不可附带凭据、查询、fragment，不接受远端域名。接口必须提供 `/models`、OpenAI-compatible `/chat/completions` SSE 和原生 tool calls。模型 ID 由运维固定，不能随 chat 改写。
+- 运维可用 SSH 回环转发连接自己管理的推理服务器，远端服务器属于该项目的隐私信任边界。可用 `LOCAL_QWEN_API_KEY_FILE` 配置模型端专用 Bearer。Portal 在探测和启动 worker 时读取密钥，仅模型 HTTP 请求使用该值。配置的密钥缺失时请求失败。独立验收的 MiniMax 合成代测须显式启用并显示云端标记。
 - DSH 及内部依赖精确 pin `0.1.0-rc.7`；Cordis `4.0.1`。代码中的 `@deepseek-ai/dsh-*` 仅是 DSH 框架发布包的 import namespace，不是模型 API、provider 或网络地址；实际模型配置统一为本机 Qwen。仅挂载 core agent-loop、模型适配器、工具、system prompt、JSONL/checkpoint 与本地 compaction；不加载 DSH web bundle、设置文件、用户 profile、shell/FS 插件、子代理或 telemetry。compaction 继承同一本地 provider/model。
 - Worker 运行在 Seatbelt 中：仅能写本 chat 的 session 容器，读取自身源码/依赖及系统运行库，联网只允许配置的 localhost TCP 端口。HTTP 层进一步仅允许模型的两个固定 endpoint，禁止重定向。不把项目、Portal DB、Codex 凭据、环境秘密或其他会话目录授权给 Worker。
 - Worker 通过私有 stdio 请求 Portal 已注册工具；Portal 再校验用户、access、chat、参数和运行取消状态。文件继续用 sandbox helper；EXECUTE 命令使用项目 access 的无秘密环境，隐私项目命令强制禁网，即使老板 networkAccess 为 true。

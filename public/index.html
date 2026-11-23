@@ -133,12 +133,12 @@
             <details id="memory-ref-panel" class="insight-card hidden"><summary>本轮引用</summary><div></div></details>
           </div>
         </details>
-        <details id="route-board" hidden><summary>智能路由轨迹</summary><ol></ol></details>
+        <details id="route-board" hidden><summary>智能路由轨迹 <small id="route-latest" aria-live="polite"></small></summary><ol></ol></details>
         <div id="compare-board" aria-live="polite" hidden></div>
         <form id="composer" class="composer">
           <section id="task-flow-notice" class="task-flow-notice" aria-label="当前任务进度" hidden></section>
           <section id="input-queue" class="input-queue hidden" aria-label="待发送消息"></section>
-          <label class="boss-mode" hidden>运行模式 <select id="boss-mode"><option value="default">Default</option><option value="auto" disabled>Auto · 智能路由（未就绪）</option><option value="privacy">隐私 · 本机推理</option><option value="compare">并发对比</option></select></label>
+          <label class="boss-mode" hidden>运行模式 <select id="boss-mode"><option value="" disabled>选择模式开始对话</option><option value="default">Default</option><option value="auto" disabled>Auto · 智能路由（未就绪）</option><option value="privacy">隐私 · 本机推理</option><option value="compare">并发对比</option></select></label>
           <fieldset id="compare-options" hidden><legend>接收本条问题与所选材料的助手</legend>
             <label><input type="checkbox" value="deepseek" checked>DeepSeek</label>
             <label><input type="checkbox" value="minimax" checked>MiniMax</label>
@@ -188,7 +188,7 @@
     <form method="dialog" id="project-form" class="dialog-form">
       <div class="dialog-title"><span class="mark small">C</span><div><p class="eyebrow">NEW WORKSPACE</p><h2>创建隔离项目</h2></div></div>
       <label>项目名称<input name="name" maxlength="80" required placeholder="例如：客户门户"></label>
-      <label id="project-type-label" class="hidden">项目类型<select name="projectType"><option value="standard">普通项目 · Codex · 可协作</option><option value="local_private">隐私项目 · 本地 Qwen + DSH · 永不可分享</option></select><small>创建后不可切换。隐私项目文件/对话/记忆留在本机；仅主动搜索的搜索词发给云端 Luna。公网访问仍经过 Cloudflare。</small></label>
+      <label id="project-type-label" class="hidden">项目类型<select name="projectType"><option value="standard">普通项目 · Codex · 可协作</option><option value="local_private">隐私项目 · 专用模型与 DSH · 永不可分享</option></select><small>项目类型创建后固定。隐私对话使用管理员配置的模型服务，项目文件和历史由 Portal 保存。启用云搜索时会向 Luna 发送搜索词。</small></label>
       <label>项目说明<textarea name="description" maxlength="1000" rows="3" placeholder="目标、技术栈或上下文"></textarea></label>
       <p class="form-error"></p>
       <div class="dialog-actions"><button value="cancel" class="secondary">取消</button><button value="default" class="primary">创建项目</button></div>
@@ -248,7 +248,13 @@
       <div class="dialog-actions"><button class="secondary" value="cancel" formnovalidate>返回</button><button id="queue-edit-save" class="primary" value="save">保存修改</button></div>
     </form>
   </dialog>
-<dialog id="mode-project-dialog"><form method="dialog"><label>选择项目<select id="mode-project"></select></label><button>取消</button><button type="button" id="mode-project-open">打开项目</button></form></dialog>
+<dialog id="mode-project-dialog" aria-labelledby="mode-project-title">
+    <form method="dialog" class="dialog-form">
+      <h2 id="mode-project-title">选择对话项目</h2>
+      <label>项目<select id="mode-project"></select></label>
+      <div class="dialog-actions"><button class="secondary">取消</button><button type="button" class="primary" id="mode-project-open">打开对话</button></div>
+    </form>
+  </dialog>
 <dialog id="password-dialog">
   <form id="password-form">
     <h2>修改登录密码</h2>
