@@ -29,9 +29,9 @@ export function loginPage(pathname, current = '') {
   return `${base}?returnTo=${encodeURIComponent(safeReturnTo(current, role))}`;
 }
 
-export function readView(search = '') {
+export function readView(search = '', fallback = 'tasks') {
   const params = new URLSearchParams(search);
-  return { view: views.has(params.get('view')) ? params.get('view') : params.has('project') ? 'workbench' : 'tasks',
+  return { view: views.has(params.get('view')) ? params.get('view') : params.has('project') ? 'workbench' : fallback,
     project: params.get('project'), chat: params.get('chat') };
 }
 

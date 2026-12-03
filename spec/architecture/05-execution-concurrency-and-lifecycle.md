@@ -110,7 +110,7 @@ completed task turn
 
 老板和员工的模型与强度偏好在 run 创建前解析、校验并冻结到本次 context；thread/start、thread/resume 和 turn/start 使用同一模型。已有 loaded thread 的下一 turn 仍显式传 model，无需重建 thread 或丢失历史。运行/恢复或存在待发输入时拒绝修改模型，防止队列配置漂移。该选择不改变 provider、沙箱、容量或固定 Luna 子代理策略；上游拒绝模型时沿用失败与恢复流程，不静默降级。
 
-Fast 模式在每个 run 创建时冻结；HTTP 或 portal_fast_mode 在运行中修改只作用于后续 root turn，包括后续队列输入，不改变已运行 context。Fast 开启时覆盖 effort 为 high、model 为 gpt-6-luna，turn/start 显式发送 serviceTier=fast，关闭时发送 null 清除上一轮服务等级。不会重建 thread 或更改子代理策略。上游失败沿用既有错误处理，不静默换模型。
+Fast 模式在每个 run 创建时冻结；HTTP 或 portal_fast_mode 在运行中修改只作用于后续 root turn，包括后续队列输入，不改变已运行 context。普通对话沿用选定的模型和推理强度，Fast 开启时 turn/start 显式发送 serviceTier=fast，关闭时发送 null 清除上一轮服务等级。不会重建 thread 或更改子代理策略。上游失败沿用既有错误处理，不静默换模型。
 
 ## 运行中输入与队列调度
 

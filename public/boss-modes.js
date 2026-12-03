@@ -32,11 +32,14 @@ export function initBossModes({
   loadChats,
   loadProjects,
   refreshModels,
+  isMobile,
+  openPrivateProject,
 }) {
   const $ = (s) => document.querySelector(s);
   const mode = $('#boss-mode'),
     options = $('#compare-options'),
     board = $('#compare-board');
+  let savingMode = false;
   let activeChat = null,
     stream,
     generation = 0,
@@ -214,12 +217,15 @@ export function initBossModes({
       chat = state.selectedChat,
       local = state.selectedProject?.projectType === 'local_private';
     mode.parentElement.hidden = !boss;
-    mode.value = local ? 'privacy' : chat ? chat.workbenchMode || 'default' : '';
+    const mobile = isMobile();
+    mode.value = local ? 'privacy' : chat || mobile ? chat?.workbenchMode || 'default' : '';
+    mode.disabled = savingMode || (mobile && local);
+    mode.querySelector('[value=""]').hidden = mobile;
     const runtime = state.codexCapacity?.runtimes?.qwen;
     const privateState = { disabled: '引擎未启用', unavailable: '引擎不可用', starting: '连接中', ready: runtime?.model };
     mode.querySelector('[value=privacy]').textContent = '隐私 · ' + (privateState[runtime?.state] || '本机推理');
-    mode.querySelector('[value=compare]').disabled = local || !state.bossModes?.compare || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
-    mode.querySelector('[value=auto]').disabled = local || !state.bossModes?.auto || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
+    mode.querySelector('[value=compare]').disabled = local || (mobile && !chat) || !state.bossModes?.compare || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
+    mode.querySelector('[value=auto]').disabled = local || (mobile && !chat) || !state.bossModes?.auto || !state.me?.networkAccess || !!chat?.taskId || (!!chat && (chat.purpose !== 'normal' || state.selectedProject?.accessKind !== 'owner'));
     const auto = boss && !local && chat?.workbenchMode === 'auto';
     mode.querySelector('[value=auto]').textContent = state.bossModes?.auto
       ? 'Auto · 智能路由（实验）'
@@ -266,6 +272,11 @@ export function initBossModes({
       chat = state.selectedChat;
     update();
     try {
+      if (isMobile()) {
+        if (state.selectedProject?.projectType === 'local_private') return;
+        if (selected === 'privacy') return openPrivateProject();
+        if (!chat) return;
+      }
       if (
         !chat || selected === 'privacy' ||
         (state.selectedProject?.projectType === 'local_private' && selected === 'default')
@@ -286,7 +297,7 @@ export function initBossModes({
         $('#mode-project-dialog').showModal();
         return;
       }
-      mode.disabled = true;
+      savingMode = mode.disabled = true;
       const data = await api('/api/chats/' + chat.id, { method: 'PATCH', body: { workbenchMode: selected } });
       const cached = state.chats.find((c) => c.id === chat.id);
       if (cached) Object.assign(cached, data.chat);
@@ -297,7 +308,7 @@ export function initBossModes({
     } catch (error) {
       toast(error.message, 'error');
     } finally {
-      mode.disabled = false;
+      savingMode = false;
       update();
     }
   };

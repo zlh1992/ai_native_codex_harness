@@ -1,7 +1,7 @@
 # Fast、项目归档与密码
 
 ## Fast
-老板和员工在工作台选择普通项目对话后点击 Fast；开启后下一轮固定使用 GPT-6 Luna、high 推理和 fast 服务等级。再次点击关闭，恢复原模型选择。当前运行不受影响，待发输入在下一轮启动时使用新设置。Fast 不改变 EXECUTE/EDIT 权限。
+老板和员工在工作台选择普通项目对话后点击 Fast；开启后下一轮按所选模型和推理强度请求 fast 服务等级。关闭后同一模型使用常规服务等级。当前运行不受影响，待发输入在下一轮启动时使用新设置。Fast 不改变 EXECUTE/EDIT 权限。
 托管 skill 为 [fast-mode](../portal-skills/fast-mode/SKILL.md)，通过 portal_fast_mode 工具修改当前对话。
 微信连接器可在对应用户的已认证会话下调用：
 - PATCH /api/chats/:chatId，JSON 字段 fastMode 为 true/false。

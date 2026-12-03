@@ -49,7 +49,8 @@ test('task composer disables stale work while retaining a clear route to review 
   const state = { selectedChat: { ...chat }, selectedTask: { ...task, status: 'submitted' }, selectedProject: { name: 'P' }, queueSending: false };
   const $ = selector => document.querySelector(selector);
   const render = Function('state', '$', 'escapeHtml', `${source('renderTaskNotice')}; return renderTaskNotice;`)(state, $, value => value);
-  const set = Function('state', '$', 'taskConversationState', 'renderTaskNotice', 'selectedChatRunning', 'renderInputQueue', 'updateModelSelect', `${source('setComposer')}; return setComposer;`)(state, $, taskConversationState, render, () => false, () => {}, () => {});
+  const set = Function('state', '$', 'taskConversationState', 'renderTaskNotice', 'selectedChatRunning', 'renderInputQueue', 'updateModelSelect', 'mobileWorkbench',
+    `${source('updatePromptPlaceholder')}; ${source('setComposer')}; return setComposer;`)(state, $, taskConversationState, render, () => false, () => {}, () => {}, null);
   set(true); assert.equal($('#send-button').disabled, true); assert.equal($('#prompt-input').disabled, true);
   assert.match($('#task-flow-notice').textContent, /AI 正在审核/); assert.ok($('[data-task-detail]')); assert.ok($('[data-task-board]'));
   state.selectedTask = { ...task, version: 2, status: 'rework' }; set(true); assert.ok($('[data-task-current]'));

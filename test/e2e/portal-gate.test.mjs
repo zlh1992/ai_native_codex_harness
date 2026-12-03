@@ -192,7 +192,10 @@ test('fixed Portal release gate', { timeout: 60_000 }, async (t) => {
       method: 'POST', body: { title: 'Owner design history' }, expect: 201,
     })).chat;
     const ownerModels = (await json(boss, '/api/me')).models.map((model) => model.id);
-    assert.deepEqual(ownerModels, ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna']);
+    assert.deepEqual(ownerModels, [
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra',
+      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
+    ]);
     await request(boss, `/api/chats/${ownerChat.id}`, { method: 'PATCH', body: { preferredModel: 'arbitrary-model' }, expect: 400 });
     await request(boss, `/api/chats/${ownerChat.id}`, { method: 'PATCH', body: { preferredModel: 'gpt-reserve' }, expect: 400 });
     await request(boss, `/api/chats/${ownerChat.id}`, { method: 'PATCH', body: { preferredModel: 'codex-auto-review' }, expect: 400 });
@@ -413,7 +416,10 @@ test('fixed Portal release gate', { timeout: 60_000 }, async (t) => {
     assert.equal((await json(first, '/api/me')).defaultEffort, 'medium');
     assert.equal((await json(boss, '/api/me')).defaultEffort, 'high');
     const employeeModelIds = (await json(first, '/api/me')).models.map((model) => model.id);
-    assert.deepEqual(employeeModelIds, ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna']);
+    assert.deepEqual(employeeModelIds, [
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra',
+      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
+    ]);
     assert.equal(fork.preferredEffort, null);
     for (const model of (await json(first, '/api/me')).models) {
       const changed = await json(first, `/api/chats/${fork.id}`, { method: 'PATCH', body: { preferredModel: model.id, preferredEffort: 'max' } });

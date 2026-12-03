@@ -574,7 +574,7 @@ test('native usage counts child and root exactly once, attributes late samples a
   }finally{service.stop();db.close();fs.rmSync(base,{recursive:true,force:true});}
 });
 
-test('Fast persists idempotently and sends Luna high fast for both roles, then restores defaults', async () => {
+test('Fast persists idempotently and preserves the selected model and effort for both roles while changing only the service tier', async () => {
   const { base, db, workspace, config, user, project, chat } = fixture();
   const service = new CodexService({ config, db, workspace });
   const calls = [];
@@ -588,21 +588,21 @@ test('Fast persists idempotently and sends Luna high fast for both roles, then r
   try {
     for (const role of ['user', 'admin']) {
       db.db.prepare('UPDATE users SET role=? WHERE id=?').run(role, user.id);
-      db.updateChat(chat.id, { fastMode: 1 });
+      db.updateChat(chat.id, { fastMode: 1, preferredModel: 'gpt-6.2-sol' });
       const reopened = new HarnessDatabase(config);
       assert.equal(reopened.getChat(chat.id).fastMode, true);
       reopened.close();
       await assert.rejects(service.runTurn({ chat: db.getChat(chat.id), project, user: db.getUserById(user.id), prompt: 'Fast', mode: 'edit', effort: 'low', emit() {} }), /intentional test stop/);
       const params = calls.filter((c) => c.method === 'turn/start').at(-1).params;
-      assert.equal(params.model, 'gpt-6-luna');
-      assert.equal(params.effort, 'high');
+      assert.equal(params.model, 'gpt-6.2-sol');
+      assert.equal(params.effort, 'low');
       assert.equal(params.serviceTier, 'fast');
       assert.equal(params.threadId, chat.codexThreadId);
     }
     db.updateChat(chat.id, { fastMode: 0 });
     await assert.rejects(service.runTurn({ chat: db.getChat(chat.id), project, user: db.getUserById(user.id), prompt: 'Normal', mode: 'edit', effort: 'low', emit() {} }), /intentional test stop/);
     const params = calls.filter((c) => c.method === 'turn/start').at(-1).params;
-    assert.equal(params.model, config.codexModel);
+    assert.equal(params.model, 'gpt-6.2-sol');
     assert.equal(params.effort, 'low');
     assert.equal(params.serviceTier, null);
   } finally { db.close(); fs.rmSync(base, { recursive: true, force: true }); }

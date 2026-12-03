@@ -1,5 +1,13 @@
 # 实施报告索引
 
+- [2026-12-03 手机 H5 全流程与触控回归](2026-12-03-mobile-h5-e2e.md)
+
+- [2026-11-30 手机 H5 对话工具与发布](2026-11-30-mobile-thread-tools.md)
+
+- [2026-11-30 手机对话布局发布](2026-11-30-mobile-thread-layout.md)
+
+- [2026-11-26 老板手机工作台、项目树、模型与 Fast](2026-11-26-boss-mobile-workbench.md)
+
 - [2026-11-23 老板登录四模式实测与本地 API 切换](2026-11-23-boss-login-four-mode-acceptance.md)
 
 - [2026-11-23 老板四模式、原生逐步路由与速度对照](2026-11-23-boss-modes.md)
@@ -108,3 +116,7 @@
 - [2026-11-12/13 Qwen Uncensored oQ5e 替换](2026-11-12-qwen-uncensored-replacement.md)：完成；直连下载和复用128.57GB文件，37文件校验、真实老板隐私工具及员工403通过，254+24门控通过。
 
 - [2026-11-04 Fast、项目归档与账号密码](2026-11-04-fast-archive-password.md)
+
+- [2026-11-27 Intel 本机 Qwen 隐私调试部署](2026-11-27-intel-local-qwen-debug.md)
+
+- [2026-11-27 H5 实际启动、对话验收与截图交付](2026-11-27-h5-live-screenshots.md)

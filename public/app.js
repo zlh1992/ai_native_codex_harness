@@ -1,3 +1,4 @@
+import { initMobileWorkbench, mobileWidth } from './mobile-workbench.js';
 import { initBossModes } from './boss-modes.js';
 import { WorkGraphUI } from './work-graph.js';
 import { KanbanBoard, taskColumns, taskColumn } from './kanban.js';
@@ -9,6 +10,7 @@ import { ToolDetailsPanel } from './tool-details.js';
 import { configureEmployeeSession, saveEmployeeSession, clearEmployeeSession, sessionFetch, sessionUrl } from './employee-session.js';
 
 const bossWorkbench = location.pathname === '/boss/workbench' || new URLSearchParams(location.search).get('workbench') === '1';
+document.body.classList.toggle('boss-workbench', bossWorkbench);
 configureEmployeeSession(!bossWorkbench);
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -25,13 +27,21 @@ const initialState = () => ({
   view: 'tasks', drafts: new Map(), pendingInputs: new Map(), navigating: false, savedFileContent: null,
 });
 const state = initialState();
+const mobileWorkbench = bossWorkbench ? initMobileWorkbench({
+  state, api,
+  openProject: project => { cancelLocationRestore(); return selectProject(project); },
+  openChat: chat => { cancelLocationRestore(); taskClock.next(); return selectChat(chat); },
+  createChat: openNewChat,
+  layoutChanged: () => { bossModes.update(); updatePromptPlaceholder(); },
+  onError: error => toast(error.message, 'error'),
+}) : null;
 const projectClock = new SelectionClock();
 const chatClock = new SelectionClock();
 const taskClock = new SelectionClock();
 const routeClock = new SelectionClock();
 const fileClock = new SelectionClock();
 const sessionClient = createSessionClient({ getCsrf: () => state.csrf, onExpired: showLogin });
-const bossModes = initBossModes({state,api,toast,selectProject,selectChat,loadProjects,loadChats,refreshModels:()=>setComposer(Boolean(state.selectedChat))});
+const bossModes = initBossModes({state,api,toast,isMobile:()=>Boolean(mobileWorkbench?.active),openPrivateProject:()=>openProjectDialog(true),selectProject,selectChat,loadProjects,loadChats,refreshModels:()=>setComposer(Boolean(state.selectedChat))});
 const sessionChanges = watchSession(bootstrap);
 let checkingSession = false;
 let taskBoard;
@@ -144,10 +154,11 @@ function clearPrivateState() {
   for (const entry of state.runningTurns.values()) { entry.controller?.abort(); entry.reader?.cancel().catch(() => {}); }
   workGraphUI.dispose(); taskBoard?.destroy(); taskBoard = null;
   Object.assign(state, initialState());
-  for (const selector of ['#project-list', '#chat-list', '#message-list', '#file-tree', '#file-preview', '#memory-list', '#memory-ref-panel div', '#goal-card', '#approval-list', '#plan-panel div', '#diff-panel pre', '#activity-strip', '#input-queue', '#task-list', '#work-graph-drawer', '#toast-stack']) $(selector)?.replaceChildren();
+  for (const selector of ['#mobile-project-tree', '#project-list', '#chat-list', '#message-list', '#file-tree', '#file-preview', '#memory-list', '#memory-ref-panel div', '#goal-card', '#approval-list', '#plan-panel div', '#diff-panel pre', '#activity-strip', '#input-queue', '#task-list', '#work-graph-drawer', '#toast-stack']) $(selector)?.replaceChildren();
   for (const dialog of $$('dialog')) if (dialog.open) dialog.close();
   for (const form of $$('form')) form.reset();
   for (const field of $$('textarea')) field.value = '';
+  $('#mobile-project-picker span').textContent = '选择项目';
   $('#task-graph-filter').replaceChildren();
   delete $('#task-graph-filter').dataset.options;
   $('#task-search').value = '';
@@ -398,6 +409,8 @@ async function loadProjects() {
 }
 
 function renderProjects() {
+  mobileWorkbench?.render();
+  $('#mobile-project-picker span').textContent = state.selectedProject?.name || '选择项目';
   const root = $('#project-list');
   if (!state.projects.length) { root.className = 'project-list empty-state'; root.textContent = '还没有项目，点击 ＋ 创建'; return; }
   root.className = 'project-list';
@@ -461,6 +474,7 @@ async function loadChats() {
 }
 
 function renderChats() {
+  mobileWorkbench?.render();
   updateModelSelect();
   const root = $('#chat-list');
   if (!state.selectedProject) { root.className = 'chat-list empty-state'; root.textContent = '请先选择项目'; return; }
@@ -522,8 +536,15 @@ function clearChatDisplay() {
   updateInsightsVisibility();
 }
 
-function renderMessages(messages) {
+function timelineOffset(root, preserveScroll) {
+  if (!mobileWorkbench?.active || !preserveScroll) return null;
+  const distanceFromEnd = root.scrollHeight - root.clientHeight - root.scrollTop;
+  return distanceFromEnd > 48 ? root.scrollTop : null;
+}
+
+function renderMessages(messages, preserveScroll = false) {
   const root = $('#message-list');
+  const offset = timelineOffset(root, preserveScroll);
   if (!messages.length) {
     renderPlanDiff();
     root.innerHTML = `<div class="welcome-message"><span class="mark">C</span><h3>${state.selectedProject ? '准备开始构建。' : '从一个项目开始。'}</h3><p>${state.selectedProject?.projectType === 'local_private' ? '此项目使用配置的隐私模型服务。云端搜索按当前确认策略单独处理。' : state.selectedProject ? '描述目标、错误或想修改的功能，Codex 会直接在这个隔离项目中工作。' : '创建或选择项目，再新建对话。Codex 会在隔离的本机目录中读取、编写和验证代码。'}</p></div>`;
@@ -535,7 +556,7 @@ function renderMessages(messages) {
   if (state.selectedChat?.threadState === 'resume_failed') {
     root.insertAdjacentHTML('afterbegin', `<article class="message error thread-recovery"><div class="message-label">THREAD RECOVERY</div><div class="message-body"><p>原 ${state.selectedProject?.projectType === 'local_private' ? '隐私项目会话' : 'Codex 线程'}暂时无法恢复，映射和本地历史均已保留。</p><small>${escapeHtml(state.selectedChat.threadError || '')}</small><div class="message-actions"><button class="secondary" data-thread-recovery="retry">重试原线程</button><button class="danger-button" data-thread-recovery="reset">确认并新建空白线程</button></div></div></article>`);
   }
-  root.scrollTop = root.scrollHeight;
+  root.scrollTop = offset ?? root.scrollHeight;
 }
 
 function messageHtml(message) {
@@ -558,7 +579,7 @@ function appendMessage(role, content = '') {
   article.className = `message ${role}`;
   article.innerHTML = `<div class="message-label">${role === 'user' ? 'YOU' : role === 'error' ? 'ERROR' : state.selectedProject?.projectType === 'local_private' ? 'QWEN · LOCAL' : 'CODEX'}</div><div class="message-body"></div>`;
   $('.message-body', article).innerHTML = markdown(content);
-  root.append(article); root.scrollTop = root.scrollHeight;
+  root.append(article);
   return article;
 }
 
@@ -574,6 +595,15 @@ function selectedChatRunning() {
   return Boolean(state.selectedChat && (state.runningTurns.has(state.selectedChat.id) || state.selectedChat.status === 'running'));
 }
 
+function updatePromptPlaceholder() {
+  const mobile = mobileWorkbench?.active;
+  let hint = mobile ? '输入消息…' : '告诉 Codex 你想构建什么…';
+  if (selectedChatRunning()) hint = mobile ? '输入并排队…' : '继续输入，发送后排队…';
+  else if (state.selectedProject?.projectType === 'local_private') hint = mobile ? '输入隐私消息…' : '输入要交给隐私项目引擎的问题…';
+  else if (state.selectedChat?.workbenchMode === 'compare') hint = mobile ? '输入对比问题…' : '输入要同时发送给所选助手的问题…';
+  $('#prompt-input').placeholder = hint;
+}
+
 function setComposer(enabled) {
   if (typeof bossModes !== 'undefined') bossModes.update();
   updateModelSelect();
@@ -585,7 +615,7 @@ function setComposer(enabled) {
   const privateDisabled = state.selectedProject?.projectType === 'local_private' && state.codexCapacity?.runtimes?.qwen?.enabled === false;
   $('#send-button').disabled = privateDisabled || !usable || state.queueSending || Boolean(state.modelSaving);
   $('#send-button').setAttribute('aria-label', selectedChatRunning() ? '加入消息队列' : '发送消息');
-  $('#prompt-input').placeholder = selectedChatRunning() ? '继续输入，发送后排队…' : state.selectedProject?.projectType === 'local_private' ? '输入要交给隐私项目引擎的问题…' : state.selectedChat?.workbenchMode === 'compare' ? '输入要同时发送给所选助手的问题…' : '告诉 Codex 你想构建什么…';
+  updatePromptPlaceholder();
   renderInputQueue();
   $('#stop-turn').classList.toggle('hidden', !selectedChatRunning());
   $('#composer-context').textContent = state.selectedChat
@@ -595,6 +625,8 @@ function setComposer(enabled) {
 
 function renderLiveTurn(entry, includePrompt = false) {
   if (state.selectedChat?.id !== entry.chatId) return null;
+  const timeline = $('#message-list');
+  const offset = timelineOffset(timeline, true);
   if (includePrompt) appendMessage('user', entry.prompt);
   let assistant = $(`[data-live-chat="${CSS.escape(entry.chatId)}"]`);
   if (!assistant) {
@@ -602,7 +634,7 @@ function renderLiveTurn(entry, includePrompt = false) {
     assistant.dataset.liveChat = entry.chatId;
   }
   $('.message-body', assistant).innerHTML = markdown(entry.text || '…');
-  $('#message-list').scrollTop = $('#message-list').scrollHeight;
+  timeline.scrollTop = offset ?? timeline.scrollHeight;
   return assistant;
 }
 
@@ -820,7 +852,7 @@ async function resumePersistedTurn(chatData) {
           if (state.selectedChat?.id !== entry.chatId) return;
           state.selectedChat = fresh.chat; state.selectedTask = fresh.task || null;
           state.eventCursors.set(entry.chatId, Number(fresh.latestEventId || entry.lastEventId || 0));
-          renderMessages(fresh.messages); renderActivity(); setComposer(true); await refreshTurnInsights();
+          renderMessages(fresh.messages, true); renderActivity(); setComposer(true); await refreshTurnInsights();
           if (['queued', 'starting', 'running'].includes(fresh.latestTurnRun?.status)) await resumePersistedTurn(fresh);
           await Promise.all([loadChats(), loadTasks(), loadFiles(), refreshUsage()]);
         } catch { /* access may have been revoked while the turn drained */ }
@@ -875,7 +907,7 @@ async function refreshInputQueue({ history = false } = {}) {
       const data = await api(`/api/chats/${chatId}`);
       if (!chatClock.current(selection) || state.selectedChat?.id !== chatId) return;
       state.selectedChat = data.chat; state.selectedTask = data.task || null;
-      renderMessages(data.messages);
+      renderMessages(data.messages, true);
       if (['queued', 'starting', 'running'].includes(data.latestTurnRun?.status)) await resumePersistedTurn(data);
       if (!chatClock.current(selection)) return;
       const running = state.runningTurns.get(chatId);
@@ -894,7 +926,7 @@ async function submitQueuedInput() {
   const chatId = state.selectedChat?.id;
   const prompt = $('#prompt-input').value.trim();
   if (!chatId || !prompt || state.queueSending) return;
-  const body = { prompt, mode: $('#mode-select').value, effort: $('#effort-select').value || state.defaultEffort };
+  const body = { prompt, mode: mobileWorkbench?.active ? 'execute' : $('#mode-select').value, effort: $('#effort-select').value || state.defaultEffort };
   const signature = JSON.stringify([chatId, body]);
   // Reuse the input ID on a network retry so an accepted message cannot be sent twice.
   if (state.pendingInput?.signature !== signature) state.pendingInput = { signature, id: crypto.randomUUID() };
@@ -1157,7 +1189,7 @@ function cancelLocationRestore() {
 async function restoreLocation() {
   if (!state.me) return;
   const selection = routeClock.next();
-  const requested = readView(location.search);
+  const requested = readView(location.search, bossWorkbench && matchMedia(mobileWidth).matches ? 'workbench' : 'tasks');
   state.navigating = true;
   try {
     const project = state.projects.find(item => item.id === requested.project);
@@ -1187,6 +1219,7 @@ function switchView(view, push = true) {
   if (!['tasks', 'workbench', 'memories'].includes(view)) return;
   if (state.view !== view) workGraphUI.closeDetail();
   state.view = view;
+  mobileWorkbench?.setView(view);
   $('#tasks-view').classList.toggle('hidden', view !== 'tasks');
   $('#workbench-view').classList.toggle('hidden', view !== 'workbench');
   $('#memories-view').classList.toggle('hidden', view !== 'memories');
@@ -1430,11 +1463,17 @@ $('#submit-form').addEventListener('submit', async (event) => {
   } catch (error) { $('.form-error', target).textContent = error.message; }
 });
 
-$('#new-project').addEventListener('click', () => {
+function openProjectDialog(privateOnly = false) {
   $('#project-form').reset(); $('.form-error', $('#project-form')).textContent = '';
   $('#project-type-label').classList.toggle('hidden', state.me?.role !== 'admin');
+  const type = $('#project-form').elements.projectType;
+  type.value = privateOnly ? 'local_private' : 'standard';
+  type.disabled = privateOnly;
+  $('#project-dialog h2').textContent = privateOnly ? '新建隐私项目' : '创建隔离项目';
   $('#project-dialog').showModal();
-});
+}
+$('#new-project').addEventListener('click', () => openProjectDialog());
+$('#mobile-new-project').addEventListener('click', () => openProjectDialog());
 
 $('#project-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -1442,8 +1481,10 @@ $('#project-form').addEventListener('submit', async (event) => {
   const target = event.currentTarget;
   const form = new FormData(target);
   try {
-    const data = await api('/api/projects', { method: 'POST', body: { name: form.get('name'), description: form.get('description'), projectType: state.me?.role === 'admin' ? form.get('projectType') : 'standard' } });
-    $('#project-dialog').close(); await loadProjects(); await selectProject(data.project); toast('隔离项目已创建');
+    const data = await api('/api/projects', { method: 'POST', body: { name: form.get('name'), description: form.get('description'), projectType: state.me?.role === 'admin' ? target.elements.projectType.value : 'standard' } });
+    $('#project-dialog').close(); await loadProjects(); await selectProject(data.project);
+    if (mobileWorkbench?.active) mobileWorkbench.openNavigation();
+    toast('项目已创建');
   } catch (error) { $('.form-error', target).textContent = error.message; }
 });
 
@@ -1493,18 +1534,20 @@ $('#confirm-form').addEventListener('submit', async (event) => {
   }
 });
 
-$('#new-chat').addEventListener('click', () => {
-  if (!state.selectedProject) return toast('请先选择项目', 'error');
-  const projectId = state.selectedProject.id;
+function openNewChat(projectId) {
+  if (!projectId) return toast('请先选择项目', 'error');
   openTextDialog({
     eyebrow: 'NEW THREAD', title: '新建对话', label: '对话标题', value: '新任务', submitLabel: '创建对话',
     onSubmit: async (title) => {
       const data = await api(`/api/projects/${projectId}/chats`, { method: 'POST', body: { title } });
-      await loadChats();
+      if (state.selectedProject?.id === projectId) await loadChats();
+      else if (!await selectProject(state.projects.find(project => project.id === projectId))) return;
       await selectChat(data.chat);
+      mobileWorkbench?.close();
     },
   });
-});
+}
+$('#new-chat').addEventListener('click', () => openNewChat(state.selectedProject?.id));
 
 $('#composer').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -1643,7 +1686,9 @@ toolDetailsRoot.id = 'tool-details-panel'; toolDetailsRoot.hidden = true;
 $('#activity-strip').after(toolDetailsRoot);
 const toolDetailsPanel = new ToolDetailsPanel({ root: toolDetailsRoot, api,
   context: () => state.me && state.selectedChat ? { chatId: state.selectedChat.id, epoch: `${sessionClient.generation()}:${chatClock.version}` } : null });
-setInterval(() => { void toolDetailsPanel.refresh(); }, 1500);
+setInterval(() => {
+  if (!document.hidden && state.view === 'workbench' && !$('#logout-button').disabled) void toolDetailsPanel.refresh();
+}, 1500);
 
 setInterval(() => {
   if (!document.hidden) void refreshInputQueue().catch(() => {});
@@ -1654,7 +1699,7 @@ function updateModelSelect() {
   const local = state.selectedProject?.projectType === 'local_private';
   const fast = Boolean(state.selectedChat?.fastMode);
   $('#fast-mode').disabled = local || !state.selectedChat || Boolean(state.modelSaving);
-  $('#fast-mode').textContent = fast ? 'Fast：Luna · high · 开启' : 'Fast：关闭';
+  $('#fast-mode').textContent = fast ? 'Fast：开启' : 'Fast：关闭';
   $('#fast-mode').setAttribute('aria-pressed', String(fast));
   const select = $('#model-select');
   select.classList.toggle('hidden', local);
@@ -1665,11 +1710,11 @@ function updateModelSelect() {
   $('#local-control').disabled = !state.selectedChat || selectedChatRunning();
   $('#effort-select').closest('label').classList.toggle('hidden', local);
   updateConcurrencyIndicator();
-  select.value = fast ? 'gpt-6-luna' : state.selectedChat?.preferredModel || '';
+  select.value = state.selectedChat?.preferredModel || '';
   const locked = !state.selectedChat || Boolean(state.modelSaving) || selectedChatRunning() || Boolean(state.inputQueues.get(state.selectedChat?.id)?.length);
-  select.disabled = locked || fast;
-  $('#effort-select').value = fast ? 'high' : state.selectedChat?.preferredEffort || '';
-  $('#effort-select').disabled = locked || fast;
+  select.disabled = locked;
+  $('#effort-select').value = state.selectedChat?.preferredEffort || '';
+  $('#effort-select').disabled = locked;
 }
 
 $('#local-control').addEventListener('change', async (event) => {

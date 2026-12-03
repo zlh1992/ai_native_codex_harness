@@ -201,7 +201,10 @@ test('model selector restores each chat and prevents edits while saving or witho
   state.modelSaving = false; state.selectedChat = { preferredModel: null };
   update(); assert.equal(select.value, '');
   state.selectedChat.fastMode = true;
-  update(); assert.equal(select.disabled, true); assert.equal(select.value, 'gpt-6-luna');
+  state.selectedChat.preferredModel = 'gpt-6.2-sol';
+  state.selectedChat.preferredEffort = 'low';
+  update(); assert.equal(select.disabled, false); assert.equal(select.value, 'gpt-6.2-sol');
+  assert.equal(other.disabled, false); assert.equal(other.value, 'low');
   assert.match(html, /id="model-select"[^>]+aria-label="对话模型"/);
 });
 
@@ -213,10 +216,11 @@ test('running chats keep the composer enabled and show editable, escaped queued 
     return elements.get(selector);
   };
   const source = app.match(/function setComposer\([^)]*\) \{[\s\S]*?\n\}/)[0];
+  const placeholder = app.match(/function updatePromptPlaceholder\(\) \{[\s\S]*?\n\}/)[0];
   const selected = { id: 'chat', title: 'Running', status: 'running', threadState: 'ready' };
   const state = { selectedChat: selected, selectedProject: { name: 'Project' }, selectedTask: null, queueSending: false };
-  const setComposer = Function('state', '$', 'selectedChatRunning', 'renderInputQueue', 'updateModelSelect', 'taskConversationState', 'renderTaskNotice',
-    `${source}; return setComposer;`)(state, element, () => true, () => {}, () => {}, () => ({ canWork: true }), () => {});
+  const setComposer = Function('state', '$', 'selectedChatRunning', 'renderInputQueue', 'updateModelSelect', 'taskConversationState', 'renderTaskNotice', 'mobileWorkbench',
+    `${placeholder}; ${source}; return setComposer;`)(state, element, () => true, () => {}, () => {}, () => ({ canWork: true }), () => {}, { active: true });
   setComposer(true);
   assert.equal(element('#prompt-input').disabled, false);
   assert.equal(element('#send-button').disabled, false);
@@ -231,7 +235,7 @@ test('queue submit retains the draft and reuses its ID if the HTTP acknowledgeme
   const prompt = { value: 'draft survives network loss', style: {} };
   const requests = [];
   let attempt = 0;
-  const submit = Function('state', '$', 'crypto', 'api', 'setComposer', 'refreshInputQueue', 'toast',
+  const submit = Function('state', '$', 'crypto', 'api', 'setComposer', 'refreshInputQueue', 'toast', 'mobileWorkbench',
     `${source}; return submitQueuedInput;`)(state,
     (selector) => selector === '#prompt-input' ? prompt : { value: selector === '#mode-select' ? 'edit' : 'low' },
     { randomUUID: () => 'stable-browser-message-id' }, async (url, request) => {

@@ -18,9 +18,12 @@ const event = (threadId, turnId, total, last = total) => ({ threadId, turnId, to
 test('role defaults, visible models and explicit/chat/default effort precedence', () => {
   const config = { codexModel: 'gpt-6-luna', codexReasoningEffort: 'high' };
   assert.equal(defaultEffort(config,user), 'medium'); assert.equal(defaultEffort(config,boss), 'high');
-  assert.deepEqual(ROOT_MODELS.map((model) => model.id), ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna']);
+  assert.deepEqual(ROOT_MODELS.map((model) => model.id), [
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra',
+      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
+    ]);
   for (const role of [user,boss]) for (const model of ROOT_MODELS) assert.equal(rootModel(config, { preferredModel: model.id }, role), model.id);
-  assert.equal(rootModel(config, { preferredModel: 'gpt-6-astra' }, user), 'gpt-6-luna');
+  assert.equal(rootModel(config, { preferredModel: 'retired-model' }, user), 'gpt-6-luna');
   assert.equal(rootEffort(config, {}, user), 'medium');
   assert.equal(rootEffort(config, { preferredEffort: 'max' }, user), 'max');
   assert.equal(rootEffort(config, { preferredEffort: 'max' }, user, 'low'), 'low');

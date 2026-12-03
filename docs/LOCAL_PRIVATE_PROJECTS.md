@@ -13,6 +13,12 @@
 
 跨服务器通过 SSH 转发接入以及独立合成模型验收见 [README](../README.md)。
 
+## Intel Mac 调试后端
+
+oMLX 需要 Apple Silicon；Intel Mac 使用 llama.cpp x64 的 GGUF 后端提供相同的回环 API。16GiB 内存机器调试 Qwen3.5-4B 可使用 Q4_K_M（权重约 2.55GiB），限制单并发、8K 上下文、1024 输出 token，关闭 thinking。实际速度与内存以本机验收为准，不应沿用大模型的 262K 窗口。
+
+模型服务必须固定 `--host 127.0.0.1`，启用 Jinja tool calling，禁止请求正文日志。Portal 配置为实际 `/v1/models` 中的 ID，不能把模型不可用时的 ready 探测当成真实问答验收。部署细节、校验和与回滚见 [Intel 调试部署报告](../spec/report/2026-11-27-intel-local-qwen-debug.md)。
+
 ## 配置与启动
 
 先排空普通与本地运行、备份 DB/项目目录，再安装锁定依赖：
@@ -25,15 +31,15 @@ npm ci --omit=dev --ignore-scripts
 
 ```dotenv
 LOCAL_QWEN_ENABLED=true
-LOCAL_QWEN_BASE_URL=http://127.0.0.1:8000/v1
+LOCAL_QWEN_BASE_URL=http://127.0.0.1:8011/v1
 LOCAL_QWEN_MODEL=Qwen3.8-Flash-Next-Uncensored-oQ5e-mtp
-LOCAL_QWEN_CONTEXT_WINDOW=262144
-LOCAL_QWEN_MAX_TOKENS=8192
+LOCAL_QWEN_CONTEXT_WINDOW=8192
+LOCAL_QWEN_MAX_TOKENS=1024
 LOCAL_QWEN_TIMEOUT_MS=1200000
 LOCAL_SEARCH_TIMEOUT_MS=120000
 ```
 
-如实填写模型支持的窗口与输出上限；当前 oMLX `/v1/models` 报告的上下文上限为 262,144，实际输出上限仍以服务启动配置为准。整轮超时包含等待人工审批的时间。按现有 `stop-local.sh` / `start-local.sh` 流程安全重启，前端资源版本会一起更新；不要重启正在交付的其他任务。无需改域名、Cloudflare 路由或模型公网端口。
+如实填写模型支持的窗口与输出上限；上述 Intel 调试示例使用 8,192 上下文和 1,024 输出上限；其他后端必须按实际启动配置填写。整轮超时包含等待人工审批的时间。按现有 `stop-local.sh` / `start-local.sh` 流程安全重启，前端资源版本会一起更新；不要重启正在交付的其他任务。无需改域名、Cloudflare 路由或模型公网端口。
 
 `status.sh` 和 `/api/health` 分别显示 Codex、本地引擎状态。默认仍要求 Codex ready；显式启用本地后可仅以本地 ready 提供部分服务，此时员工/普通项目 Codex 不可用。ready 不是完整推理验收。
 

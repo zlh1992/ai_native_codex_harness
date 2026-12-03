@@ -70,3 +70,5 @@ Portal 保留同一 HTTP/SSE、文件工作台和队列。`AgentRuntimeService` 
 老板可在已绑定微信私聊用显式只读命令将本人隐私项目名、文件和本人对话文本直接取回微信。此操作涉及微信传输，由本机处理且不创建模型 turn；回复正文不写入普通项目或云端模型上下文。隐私项目推理、记忆与显式搜索策略独立执行。
 
 指向本人隐私项目原 chat 的 /tell 文本经固定私聊认证后进入该 chat 的输入队列，沿用同一 AgentRuntimeService、本地引擎、EDIT/EXECUTE 模式和人工/自动确认策略。收件项目及云端模型均不接收指令正文。
+
+本机推理后端可按硬件使用 Apple Silicon 的 oMLX 或 Intel 的 llama.cpp GGUF。两者必须保持相同回环、SSE 与 tool-call 边界；运维配置须反映服务实际上下文，不沿用其他机器窗口。详见[启用指南](../../docs/LOCAL_PRIVATE_PROJECTS.md)。

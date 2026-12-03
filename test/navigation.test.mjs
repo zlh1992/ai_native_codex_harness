@@ -19,6 +19,8 @@ test('return destinations retain safe role routes and reject external or login-l
   assert.equal(safeReturnTo('/boss', 'user'), '/employee?view=tasks');
   assert.equal(safeReturnTo('/boss#people', 'admin'), '/boss#people');
   assert.match(loginPage('/boss/workbench', '/boss/workbench?project=P&chat=C'), /^\/boss\/login\?returnTo=/);
+  assert.equal(readView('', 'workbench').view, 'workbench');
+  assert.equal(readView('?view=tasks', 'workbench').view, 'tasks');
   assert.deepEqual(readView('?view=memories&project=P&chat=C'), { view: 'memories', project: 'P', chat: 'C' });
   assert.equal(viewUrl('/employee', { view: 'workbench', project: 'P', chat: 'C' }), '/employee?view=workbench&project=P&chat=C');
 });
@@ -149,7 +151,7 @@ test('a slow history restore cannot switch views after a newer navigation', asyn
   const pending = deferred(); const routeClock = new SelectionClock(); const views = [];
   const state = { me: { id: 'fixture' }, projects: [{ id: 'A' }, { id: 'B' }], chats: [], selectedProject: null, selectedChat: null };
   const location = { search: '?view=workbench&project=A' };
-  const vars = { state, routeClock, location, readView, selectProject: async project => { state.selectedProject = project; if (project.id === 'A') await pending.promise; return true; },
+  const vars = { state, routeClock, location, readView, bossWorkbench: false, selectProject: async project => { state.selectedProject = project; if (project.id === 'A') await pending.promise; return true; },
     switchView: view => views.push(view), saveLocation: () => {}, loadChats: async () => {}, selectChat: async () => {} };
   const restore = Function(...Object.keys(vars), `${source('restoreLocation')}; return restoreLocation;`)(...Object.values(vars));
   const old = restore(); location.search = '?view=memories&project=B'; await restore();
