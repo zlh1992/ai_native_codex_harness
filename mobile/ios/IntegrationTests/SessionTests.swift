@@ -12,7 +12,17 @@ final class SessionTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         let user = try XCTUnwrap(env["MOBILE_E2E_USER"])
         let password = try XCTUnwrap(env["MOBILE_E2E_PASSWORD"])
-        let site = try XCTUnwrap(PortalSite("https://127.0.0.1:8443"))
+        let site = try XCTUnwrap(PortalSite("https://localhost:8443"))
+        // Verify simulator trust before opening the production WebKit session.
+        do {
+            let health = try XCTUnwrap(URL(string: site.origin + "/api/health"))
+            let (_, response) = try await URLSession.shared.data(from: health)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            print("HARNESS_UI:secure")
+        } catch {
+            print("HARNESS_UI:network-\((error as NSError).code)")
+            throw error
+        }
         let session = PortalSession(site: site)
         let web = session.web
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -28,18 +38,19 @@ final class SessionTests: XCTestCase {
         }
 
         @MainActor func waitFor(_ predicate: String, line: UInt = #line) async throws {
-            let deadline = Date().addingTimeInterval(75)
+            let deadline = Date().addingTimeInterval(120)
             while Date() < deadline {
                 if session.unavailable {
                     print("HARNESS_UI:unavailable")
                     XCTFail("WebKit navigation failed", line: line)
                     throw URLError(.cannotLoadFromNetwork)
                 }
-                if site.isPage(web.url),
+                if !web.isLoading, site.isPage(web.url),
                    let value = try? await web.evaluateJavaScript("Boolean(" + predicate + ")"),
                    value as? Bool == true { return }
                 try await Task.sleep(nanoseconds: 250_000_000)
             }
+            print("HARNESS_UI:timeout-\(line)")
             XCTFail("Timed out waiting for page state", line: line)
             throw URLError(.timedOut)
         }

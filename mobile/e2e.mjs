@@ -18,10 +18,11 @@ process.umask(0o077);
 const dir = mkdtempSync(join(tmpdir(), 'mobile-portal-'));
 const file = name => join(dir, name);
 const host = '127.0.0.1';
+const authority = platform === 'ios' ? 'localhost:8443' : '127.0.0.1:8443';
 const user = 'owner', password = randomBytes(10).toString('hex');
 const project = 'MobileProject', chat = 'MobileChat';
 let portal, proxy, runner, stage = 'TLS';
-let loginPage = false, loggedIn = false, accepted = 0, loggedOut = false;
+let secureConnections = 0, tlsErrors = 0, loginPage = false, loggedIn = false, accepted = 0, loggedOut = false;
 
 function certificates() {
   // A one-day CA confined to the emulator and a separate IP-SAN server leaf.
@@ -39,7 +40,7 @@ subjectKeyIdentifier=hash
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=IP:127.0.0.1
+subjectAltName=IP:127.0.0.1,DNS:localhost
 authorityKeyIdentifier=keyid
 `);
   const req = ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-config', 'cert.cnf'];
@@ -63,7 +64,7 @@ async function start() {
     PATH: process.env.PATH, HOME: dir, DATA_DIR: dir, TMPDIR: dir, HOST: host, PORT: String(port),
     ADMIN_USERNAME: user, ADMIN_PASSWORD: password, PORTAL_MEMORY_ENABLED: 'false',
     WORK_GRAPH_DISPATCH_ENABLED: 'false', CODEX_BIN: resolve('test/fixtures/fake-codex.mjs'),
-    TRUST_PROXY: 'true', COOKIE_SECURE: 'true', BOSS_PUBLIC_ORIGIN: 'https://127.0.0.1:8443',
+    TRUST_PROXY: 'true', COOKIE_SECURE: 'true', BOSS_PUBLIC_ORIGIN: 'https://' + authority,
   } });
   for (let i = 0; i < 150; i++) {
     if (portal.exitCode !== null) throw Error();
@@ -90,7 +91,7 @@ async function start() {
   await api('/api/logout', {});
   stage = 'loopback HTTPS';
   proxy = createServer({ key: readFileSync(file('server.key')), cert: readFileSync(file('server.pem')) }, (req, res) => {
-    if (req.headers.host !== '127.0.0.1:8443') { res.writeHead(421).end(); return; }
+    if (req.headers.host !== authority) { res.writeHead(421).end(); return; }
     const up = request({ hostname: host, port, method: req.method, path: req.url,
       headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-for': host } }, response => {
       if (req.method === 'GET' && req.url === '/boss/login' && response.statusCode === 200) loginPage = true;
@@ -106,6 +107,8 @@ async function start() {
     res.on('close', () => up.destroy());
     req.pipe(up);
   }).listen(8443, host);
+  proxy.on('tlsClientError', () => tlsErrors++);
+  proxy.on('secureConnection', () => secureConnections++);
   await once(proxy, 'listening');
   if (platform === 'check') return;
   stage = platform + ' UI';
@@ -113,7 +116,7 @@ async function start() {
     ...process.env, MOBILE_E2E_CA: file('ca.pem'), MOBILE_E2E_USER: user, MOBILE_E2E_PASSWORD: password,
   } });
   const [code] = await once(runner, 'exit');
-  console.log('Portal receipts', { loginPage, loggedIn, accepted, loggedOut });
+  console.log('Portal receipts', { secureConnections, tlsErrors, loginPage, loggedIn, accepted, loggedOut });
   if (code !== 0 || !loginPage || !loggedIn || accepted !== 1 || !loggedOut) throw Error();
   await api('/api/boss/login', { username: user, password });
   csrf = (await api('/api/me')).csrfToken;

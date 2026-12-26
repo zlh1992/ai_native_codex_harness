@@ -4,7 +4,7 @@ final class PortalTests: XCTestCase {
     @MainActor
     func testConnectAndForget() throws {
         continueAfterFailure = false
-        let origin = "https://127.0.0.1:8443"
+        let origin = "https://localhost:8443"
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -17,7 +17,10 @@ final class PortalTests: XCTestCase {
         print("HARNESS_UI:setup")
         let address = visible(app.textFields.firstMatch)
         address.tap()
-        address.typeText(origin + "/boss/login\n")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 45))
+        address.typeText(origin)
+        visible(app.buttons["核对地址"]).tap()
         let confirmation = visible(app.alerts.firstMatch)
         let matchingOrigin = NSPredicate(format: "label CONTAINS %@", origin)
         XCTAssertTrue(confirmation.staticTexts.matching(matchingOrigin).firstMatch.exists)

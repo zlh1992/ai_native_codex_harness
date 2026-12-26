@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires the isolated Portal fixture on https://127.0.0.1:8443 and Xcode 26+.
+# Requires the isolated Portal fixture on https://localhost:8443 and Xcode 26+.
 set +x
 set -euo pipefail
 umask 077
@@ -25,12 +25,15 @@ trap 'exit 130' INT TERM
 xcodegen generate
 # Use a dedicated device, never the user's booted simulator or the Mac's trust store.
 device="$(xcrun simctl create "Harness-E2E-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max)"
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+fi
 xcrun simctl boot "$device"
 openssl x509 -in "$MOBILE_E2E_CA" -outform DER -out "$temp/ca.der"
 destination="platform=iOS Simulator,id=$device"
 xcodebuild -quiet -project Harness.xcodeproj -scheme Harness -configuration Debug \
   -destination "$destination" -derivedDataPath "$temp/build" build-for-testing
-xcrun simctl bootstatus "$device"
+xcrun simctl bootstatus "$device" | tail -3
 xcrun simctl keychain "$device" add-root-cert "$temp/ca.der"
 
 # Do not retain automatic recordings, screenshots or failure attachments.
@@ -58,7 +61,7 @@ PY
   export TEST_RUNNER_MOBILE_E2E_USER="$account" TEST_RUNNER_MOBILE_E2E_PASSWORD="$passphrase"
   xcodebuild test-without-building -xctestrun "$runfile" -destination "$destination" \
     -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$temp/portal.xcresult"
-) 2>&1 | awk 'match($0, /HARNESS_UI:(setup|host|login|reload|unavailable|workbench|compose|reply|logout|disconnect)/) {
+) 2>&1 | awk 'match($0, /HARNESS_UI:(setup|host|secure|network-[-0-9]+|timeout-[0-9]+|login|reload|unavailable|workbench|compose|reply|logout|disconnect)/) {
     print substr($0, RSTART, RLENGTH); fflush()
 }
 match($0, /(PortalTests|SessionTests)[.]swift:[0-9]+/) { print substr($0, RSTART, RLENGTH); fflush() }'
