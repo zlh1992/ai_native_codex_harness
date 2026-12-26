@@ -32,8 +32,7 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 1. 统一入口契约和原生客户端安全边界。
 2. 分平台开发、接入扫码与附件，准备打包及外部签名流程。
 3. 编译能验证的平台并跑边界用例、原有门控与文档检查。
-
-4. 首轮远端 Android 标准构建已通过。macOS 15 运行器仍在排队，改用 macOS 26，并增加 iPhoneOS Release 无签名编译。该检查不读取证书，不生成可分发的 IPA。
+4. 首轮远端 Android 标准构建已通过。macOS 15 运行器排队时间较长，改用 macOS 26，并增加 iPhoneOS Release 无签名编译。该检查不读取证书，不生成可分发的 IPA。
 
 ## 实际改动
 
@@ -59,6 +58,8 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 
 首轮 [GitHub Actions Android 任务](https://github.com/zlh1992/ai_native_codex_harness/actions/runs/51978765567/job/160710144286) 通过。标准命令 `gradle -p mobile/android --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` 和二维码互通检查通过。下载并验证了制品摘要，其中调试 APK 的 SHA-256 为 `82397bf1b3d440997e9f4be7d520a01aedf6ecd8d9e3f43d53b5b458eeac3e64`。
 
+第二轮 [双端 CI](https://github.com/zlh1992/ai_native_codex_harness/actions/runs/51980003685) 在提交 `f22edc9` 上全部通过。macOS 26 执行 `bash mobile/ios/scripts/check.sh --simulator` 并以 `xcodebuild -project Harness.xcodeproj -scheme Harness -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build` 验证真机 SDK 的 Release 编译。Android 再次通过完整 Gradle 与二维码检查。交付的调试 APK 摘要为 `8445aaf266960db4c3f64053fc217f6b4a03e91f474aca50418848a5ac08e847`。已核验 GitHub 制品 SHA-256 和 APK 内的 Manifest、DEX 与资源表。
+
 ## 结论
 
 已完成双端工程及调试 APK。本地 APK 的 SHA-256 为 `f1d2399b9e3e9bc96d8afae1c12f1abec23c3d29cdedfbc3efff7df8af7063d2`。临时签名密钥已销毁，其他签名的新版需先卸载此调试版。CI 构建的包会有不同的签名和摘要。
@@ -69,4 +70,4 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 
 ## 遗留事项
 
-分发需适用的 Apple 开发者团队、应用记录及正式 Android 签名。尚需验证 iOS 标准构建、真机相机、真实网络登录、后台恢复与系统文件选择器。未声明已发布 TestFlight 或商店。
+分发需适用的 Apple 开发者团队、应用记录及正式 Android 签名。尚需验证 Apple 签名归档、真机相机、真实网络登录、后台恢复与系统文件选择器。未声明已发布 TestFlight 或商店。
