@@ -231,4 +231,4 @@ HTTP E2E 使用隔离临时数据库、临时项目目录和协议兼容 fake ap
 
 ## 老板手机应用
 
-现有 `npm run gate` 持续覆盖浏览器及后端。手机交付还应验证 iOS 的入口规则、模拟器编译，Android 的 JVM 测试、APK 打包，以及浏览器二维码与客户端解码的互通。发布前用真机走一遍扫码、拒绝非本站页面、登录、附件上传下载、流式回复、锁屏恢复、注销和更换站点。自动构建不得带生产签名或触发商店上传。操作见 [iOS](../../docs/MOBILE_IOS.md) 及 [Android](../../docs/MOBILE_ANDROID.md)。
+现有 `npm run gate` 持续覆盖浏览器及后端。手机交付还应验证 iOS 的入口规则、模拟器编译与 iPhoneOS 无签名 Release 编译，Android 的 JVM 测试、APK 打包，以及浏览器二维码与客户端解码的互通。发布前用真机走一遍扫码、拒绝非本站页面、登录、附件上传下载、流式回复、锁屏恢复、注销和更换站点。自动构建不得带生产签名或触发商店上传。操作见 [iOS](../../docs/MOBILE_IOS.md) 及 [Android](../../docs/MOBILE_ANDROID.md)。

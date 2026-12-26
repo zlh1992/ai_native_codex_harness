@@ -63,3 +63,7 @@ MOBILE_ALLOW_UPLOAD=YES bash mobile/ios/scripts/release.sh upload
 - 登录后验证对话发送和恢复、后台切回、断网后重连、登录过期、退出和重新登录。切换工作台后不能沿用旧站会话。
 - 验证从「文件」上传、下载授权附件、取消导出和重复下载。跨站链接、下载重定向和未授权附件不得导出。
 - 验证真实 TestFlight 安装、升级和构建号。若需撤回，在 App Store Connect 停止问题构建的测试，移除邀请，必要时在服务端撤销受影响会话。用户可继续通过 Safari 使用既有工作台。
+
+## 自动编译
+
+[移动端工作流](../.github/workflows/mobile.yml) 在 macOS 26 上生成工程、编译模拟器应用，并用真实设备 SDK 编译未签名的 Release 配置。该任务无开发者账号权限，成功后仍须在获授权的环境中按上述步骤归档和上传。

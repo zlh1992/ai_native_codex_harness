@@ -33,6 +33,8 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 2. 分平台开发、接入扫码与附件，准备打包及外部签名流程。
 3. 编译能验证的平台并跑边界用例、原有门控与文档检查。
 
+4. 首轮远端 Android 标准构建已通过。macOS 15 运行器仍在排队，改用 macOS 26，并增加 iPhoneOS Release 无签名编译。该检查不读取证书，不生成可分发的 IPA。
+
 ## 实际改动
 
 - 老板驾驶舱增加「连接手机」，在同版本静态资源中加载锁定的 qrcode-generator 2.0.4。复用老板 H5 现有工作台和登录页，无打包内嵌生产网址。
@@ -55,6 +57,8 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 | 隔离临时构建目录执行 `bash build.sh && bash sign.sh && bash sample.sh` | 通过 | 本机无完整 Android SDK，独立链用 javac --release 17、android-all 15、AAPT2 8.7.3、D8 8.7.18 与 apksig 8.7.3。JUnit 5 组用例、调试包 v3 签名和资源对齐验证通过 |
 | `git diff --check`、`git diff --cached --check`、Python pathlib 逐一解析变更 Markdown 相对链接 | 通过 | 无空白错误或断链 |
 
+首轮 [GitHub Actions Android 任务](https://github.com/zlh1992/ai_native_codex_harness/actions/runs/51978765567/job/160710144286) 通过。标准命令 `gradle -p mobile/android --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` 和二维码互通检查通过。下载并验证了制品摘要，其中调试 APK 的 SHA-256 为 `82397bf1b3d440997e9f4be7d520a01aedf6ecd8d9e3f43d53b5b458eeac3e64`。
+
 ## 结论
 
 已完成双端工程及调试 APK。本地 APK 的 SHA-256 为 `f1d2399b9e3e9bc96d8afae1c12f1abec23c3d29cdedfbc3efff7df8af7063d2`。临时签名密钥已销毁，其他签名的新版需先卸载此调试版。CI 构建的包会有不同的签名和摘要。
@@ -65,4 +69,4 @@ PRD-001、RUN-002/003、DAT-006、DEV-001 至 DEV-006。防止链接携带凭据
 
 ## 遗留事项
 
-分发需适用的 Apple 开发者团队、应用记录及正式 Android 签名。尚需验证标准构建、真机相机、真实网络登录、后台恢复与系统文件选择器。未声明已发布 TestFlight 或商店。
+分发需适用的 Apple 开发者团队、应用记录及正式 Android 签名。尚需验证 iOS 标准构建、真机相机、真实网络登录、后台恢复与系统文件选择器。未声明已发布 TestFlight 或商店。
