@@ -1,0 +1,10 @@
+/Harness.xcodeproj/
+/.build/
+/DerivedData/
+*.ipa
+*.xcarchive/
+*.xcresult/
+*.mobileprovision
+*.p12
+*.p8
+*.xcconfig

@@ -25,3 +25,16 @@ dialog{width:min(650px,calc(100vw - 32px));color:var(--ink);border:1px solid var
 @media(max-width:700px){.cockpit-bar{padding:0 16px}.identity div,.workbench-link{display:none}main{width:calc(100% - 24px);padding-top:26px}.hero{display:block}.hero-status{margin-top:20px}.metric-grid{grid-template-columns:repeat(2,1fr)}.project-grid{grid-template-columns:1fr}.panel{padding:18px}.panel-title{align-items:flex-start;flex-direction:column}.field-grid,.field-grid.three{grid-template-columns:1fr}.scope-legend{flex-direction:column;gap:7px}}
 
 .usage-filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px}.usage-filters label{flex:1;min-width:140px;margin:0}.usage-filters button{margin-bottom:0}.usage-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}.usage-panel [data-status],.usage-note{font-size:12px;line-height:1.7;color:var(--muted)}.usage-panel h3{margin:26px 0 12px}.usage-panel td{white-space:nowrap}.usage-trend{max-height:350px;overflow:auto}.usage-trend meter{width:100px;max-width:24vw;margin-right:12px;accent-color:var(--gold)}.usage-metrics .metric span{white-space:normal}.usage-panel{scroll-margin-top:85px}@media(max-width:900px){.usage-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.usage-metrics{grid-template-columns:1fr}.usage-filters label{min-width:120px}}
+
+.boss-connections { display: grid; gap: 12px; align-self: center; flex: none; }
+#connect-phone { display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--gold); min-height: 44px; }
+#phone-dialog { width: min(400px, calc(100vw - 28px)); line-height: 1.6; }
+#phone-dialog p:not(.eyebrow) { font-size: 14px; }
+#phone-code { display: block; margin: 20px auto; max-width: 100%; height: auto; image-rendering: pixelated; border-radius: 12px; }
+#phone-code[hidden] { display: none; }
+#phone-url { color: var(--gold); overflow-wrap: anywhere; display: block; text-align: center; }
+#phone-dialog .phone-note { margin: 16px 0 0; color: var(--muted); }
+@media (max-width: 700px) {
+  .boss-connections { grid-template-columns: auto auto; gap: 8px; }
+  .boss-connections .hero-status { min-width: 0; margin-top: 0; padding: 10px; }
+}

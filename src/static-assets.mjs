@@ -16,6 +16,8 @@ export function createStaticAssets(config) {
   }
   const vendor = path.join(config.rootDir, 'node_modules/sortablejs/modular/sortable.complete.esm.js');
   if (fs.existsSync(vendor)) sources.set('/vendor/sortable.js', fs.readFileSync(vendor));
+  const qr = path.join(config.rootDir, 'node_modules/qrcode-generator/dist/qrcode.mjs');
+  if (fs.existsSync(qr)) sources.set('/vendor/qrcode.js', fs.readFileSync(qr));
   const hash = createHash('sha256');
   for (const [name, bytes] of [...sources].sort(([a], [b]) => a.localeCompare(b))) hash.update(name).update('\0').update(bytes).update('\0');
   const version = hash.digest('hex').slice(0, 20);

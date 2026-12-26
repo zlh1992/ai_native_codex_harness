@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">老板工作台</string>
+    <color name="gold">#F1BD62</color>
+    <color name="graphite">#101216</color>
+    <color name="text">#F5F4F1</color>
+    <color name="muted">#ABB1BA</color>
+
+    <style name="Theme.Harness" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/gold</item>
+        <item name="android:colorPrimary">@color/graphite</item>
+        <item name="android:statusBarColor">@color/graphite</item>
+        <item name="android:navigationBarColor">@color/graphite</item>
+        <item name="android:windowBackground">@color/graphite</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+    <style name="ActionButton" parent="android:style/Widget.Material.Button.Borderless">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">54dp</item>
+        <item name="android:textColor">@color/gold</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+</resources>

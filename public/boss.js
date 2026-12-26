@@ -1,3 +1,4 @@
+import { phoneEntry, phoneImage } from './mobile-connect.js';
 import { TokenDashboard } from './token-dashboard.js';
 import { KanbanBoard } from './kanban.js';
 import { loginPage, defaultPage } from './navigation.js';
@@ -377,4 +378,26 @@ $('#project-grid').addEventListener('click', async (event) => {
     }
     await load();
   } catch (error) { toast(error.message, 'error'); }
+});
+
+$('#connect-phone').addEventListener('click', async () => {
+  const dialog = $('#phone-dialog');
+  const image = $('#phone-code');
+  const instructions = $('#phone-instructions');
+  const url = phoneEntry(location.href);
+  image.hidden = true;
+  image.removeAttribute('src');
+  $('#phone-url').textContent = url || '';
+  instructions.textContent = url ? '在手机 App 内打开扫码，或手动输入下方地址。'
+    : '请通过手机也能访问的 HTTPS 地址打开老板驾驶舱，再生成二维码。';
+  dialog.showModal();
+  if (!url) return;
+  try {
+    const { default: generator } = await import('./vendor/qrcode.js');
+    if (!dialog.open) return;
+    image.src = phoneImage(url, generator);
+    image.hidden = false;
+  } catch {
+    instructions.textContent = '二维码生成失败，请在手机 App 内输入下方地址。';
+  }
 });

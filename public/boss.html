@@ -34,7 +34,13 @@
         <h1>团队与项目</h1>
         <p class="hero-copy">账号管理与内容访问彻底分开。你能管理所有员工和项目元数据，但只有自己拥有或明确获授权的项目才能打开内容。</p>
       </div>
-      <div class="hero-status"><i id="codex-light"></i><div><small>本机执行面</small><b id="codex-label">正在连接</b></div></div>
+      <div class="boss-connections">
+        <button id="connect-phone" class="secondary" aria-haspopup="dialog">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h6m-2-4h3m-7 7h2m3 0h2"/></svg>
+          连接手机
+        </button>
+        <div class="hero-status"><i id="codex-light"></i><div><small>本机执行面</small><b id="codex-label">正在连接</b></div></div>
+      </div>
     </section>
 
     <section id="metric-grid" class="metric-grid" aria-label="系统指标"></section>
@@ -113,6 +119,18 @@
   </dialog>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <dialog id="phone-dialog" aria-labelledby="phone-title">
+    <form method="dialog">
+      <div class="dialog-title">
+        <div><p class="eyebrow">HARNESS · MOBILE</p><h2 id="phone-title">连接老板工作台</h2></div>
+        <button type="submit" class="close-button" aria-label="关闭">×</button>
+      </div>
+      <p id="phone-instructions"></p>
+      <img id="phone-code" width="232" height="232" alt="手机登录入口二维码" hidden>
+      <code id="phone-url"></code>
+      <p class="phone-note">二维码只包含登录地址。请在手机上核对域名，并使用自己的账号登录。</p>
+    </form>
+  </dialog>
   <script type="module" src="/boss.js"></script>
 </body>
 </html>

@@ -1,0 +1,31 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:background="@color/graphite">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center_vertical"
+        android:paddingHorizontal="30dp" android:paddingVertical="24dp">
+        <ImageView android:layout_width="68dp" android:layout_height="68dp"
+            android:src="@drawable/ic_launcher" android:contentDescription="@null" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="22dp" android:text="HARNESS" android:letterSpacing="0.18"
+            android:textColor="@color/gold" android:textStyle="bold" android:textSize="12sp" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/app_name" android:textSize="32sp"
+            android:textStyle="bold" android:textColor="@color/text" />
+        <TextView android:id="@+id/hint" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:textSize="16sp" android:lineSpacingExtra="4dp"
+            android:textColor="@color/muted" android:text="扫描电脑上的工作台二维码，或输入老板端网址。" />
+        <EditText android:id="@+id/address" android:layout_width="match_parent" android:layout_height="60dp"
+            android:layout_marginTop="28dp" android:hint="https://你的工作台域名" android:singleLine="true"
+            android:inputType="textUri|textNoSuggestions" android:imeOptions="actionGo|flagNoPersonalizedLearning"
+            android:importantForAutofill="no" android:saveEnabled="false" android:textSize="17sp" />
+        <Button android:id="@+id/connect" style="@style/ActionButton"
+            android:layout_marginTop="18dp" android:background="@drawable/connect"
+            android:textColor="@color/graphite" android:textStyle="bold" android:text="连接工作台" />
+        <Button android:id="@+id/scan" style="@style/ActionButton"
+            android:layout_marginTop="8dp" android:text="扫描二维码" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="24dp" android:textSize="13sp" android:textColor="@color/muted"
+            android:text="二维码只提供服务器地址。请核对域名，连接后在工作台登录。" android:lineSpacingExtra="3dp" />
+    </LinearLayout>
+</ScrollView>

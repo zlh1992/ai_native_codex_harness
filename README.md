@@ -1,5 +1,7 @@
 # Codex Harness Remote
 
+老板手机端复用现有工作台。用 HTTPS 打开老板驾驶舱，在「连接手机」中生成入口二维码。构建、连接与分发见 [iOS 与 TestFlight](docs/MOBILE_IOS.md) 和 [Android 与 APK](docs/MOBILE_ANDROID.md)。
+
 把这台 Mac 上已经登录的 Codex 变成一个有账号、权限隔离、项目文件管理和超级管理员驾驶舱的公网 Web 工作台。后端直接使用 `codex app-server` 的 stdio JSON-RPC，不使用 ACP，也不把 app-server 的实验性 WebSocket 暴露到公网。
 
 ```text
