@@ -113,20 +113,24 @@ def send(page):
 
 def run(stack, browser, origin, owner, password):
     errors = []
-    sockets = []
+    sockets = {}
+
+    def sign_in(page, username, secret, ready):
+        page.fill("#login-username", username)
+        page.fill("#login-password", secret)
+        page.click("#login-form button[type=submit]")
+        page.wait_for_selector(ready)
 
     def login(username, secret, width, height):
-        context = browser.new_context(viewport={"width": width, "height": height})
+        context = browser.new_context(viewport={"width": width, "height": height},
+                                      is_mobile=width < 500, has_touch=width < 500)
         stack.callback(context.close)
         context.set_default_timeout(18000)
         context.on("weberror", lambda _: errors.append(True))
         page = context.new_page()
-        page.on("websocket", lambda ws: sockets.append(ws))
+        page.on("websocket", lambda ws: sockets.update({page: ws}))
         page.goto(origin)
-        page.fill("#login-username", username)
-        page.fill("#login-password", secret)
-        page.click("#login-form button")
-        page.wait_for_selector("#workbench")
+        sign_in(page, username, secret, "#workbench")
         return page
 
     def api(page, path, method="GET", data=None, status=200):
@@ -150,22 +154,27 @@ def run(stack, browser, origin, owner, password):
     project = api(admin, "/api/workspaces")[0]["id"]
     thread = api(admin, "/api/threads")[0]["id"]
 
-    print("Checking mobile login, file-only grant and active thread revocation", flush=True)
-    name = "member_" + secrets.token_hex(5)
-    secret = secrets.token_hex(24) + "Za!1"
-    api(admin, "/api/admin/users", "POST",
-        dict(username=name, password=secret, passwordConfirmation=secret), 201)
+    def account():
+        name = "member_" + secrets.token_hex(5)
+        secret = secrets.token_hex(24) + "Za!1"
+        api(admin, "/api/admin/users", "POST",
+            dict(username=name, password=secret, passwordConfirmation=secret), 201)
+        return name, secret
+
+    print("Checking mobile login, file-only grant and independent employee workbench", flush=True)
+    name, secret = account()
     staff = login(name, secret, 390, 780)
     check(staff.locator("#portal").get_attribute("href") == "/employee", "Wrong staff route")
     check(api(staff, "/api/workspaces") == [], "Foreign project visible")
     api(staff, "/api/threads/" + thread, status=403)
     uid = api(staff, "/api/me")["user"]["id"]
 
-    def grant(workspace, title):
+    def grant(workspace, title, member=staff):
         shares = "/api/admin/projects/" + workspace + "/shares"
-        result = api(admin, shares, "POST", {"userId": uid, "scope": "files_only"}, 201)
-        wait_text(staff, "#project-name", title)
-        staff.wait_for_selector("#empty")
+        recipient = api(member, "/api/me")["user"]["id"]
+        result = api(admin, shares, "POST", {"userId": recipient, "scope": "files_only"}, 201)
+        wait_text(member, "#project-name", title)
+        member.wait_for_selector("#empty")
         return shares + "/" + result["access"]["id"]
 
     def revoke(access):
@@ -173,36 +182,92 @@ def run(stack, browser, origin, owner, password):
         staff.wait_for_selector("#retry")
         for target in ("#messages", "#project-list", "#thread-list", "#project-name"):
             check(staff.locator(target).text_content() == "", "Content retained after revocation")
+        check(not staff.input_value("#prompt-input"), "Draft retained after revocation")
         staff.click("#retry")
         staff.wait_for_selector("#workbench")
         check(staff.locator("#project-name").text_content() == "", "Revoked project restored")
 
     access = grant(project, project_name)
-    staff.click("#toggle-nav")
+    staff.tap("#toggle-nav")
     check(staff.locator("#thread-list button").count() == 0, "Private conversation leaked")
     api(staff, "/api/threads/" + thread, status=403)
     create(staff, "thread", "手机-" + secrets.token_hex(4))
-    send(staff)
+    staff_prompt = send(staff)
+    staff_thread = api(staff, "/api/threads")[0]["id"]
     check(staff.evaluate("document.documentElement.scrollWidth") <= 390, "Mobile page overflow")
-    revoke(access)
-    check(sockets and sockets[-1].is_closed(), "Revoked WebSocket is still open")
-
-    print("Checking idle revocation, independent employee tab and logout", flush=True)
-    title = "授权-" + secrets.token_hex(4)
-    empty = api(admin, "/api/projects", "POST", {"name": title}, 201)["project"]["id"]
-    revoke(grant(empty, title))
-    staff.click("#toggle-nav")
+    draft = secrets.token_hex(16)
+    staff.fill("#prompt-input", draft)
+    staff.tap("#toggle-nav")
+    staff.tap("#project-list button")
+    staff.tap("#thread-list button")
+    check(staff.input_value("#prompt-input") == draft, "Reselecting the current chat lost its draft")
+    staff.tap("#toggle-nav")
     with staff.expect_popup() as popup:
-        staff.click("#portal")
+        staff.tap("#portal")
     employee = popup.value
     employee.wait_for_selector("#login-username")
     check(employee.url == origin + "/employee" and employee.evaluate("window.opener === null"),
           "Employee tab was not isolated")
+    with staff.expect_response(lambda r: r.url.endswith("/api/me") and r.status == 200):
+        sign_in(employee, name, secret, "#app-view")
+    employee.tap("button[data-view=workbench]")
+    employee.tap("#project-list .project-item")
+    path = "/api/chats/" + staff_thread + "/approvals"
+    with employee.expect_response(lambda r: r.url == origin + path and r.status == 200) as approvals:
+        employee.tap("#chat-list .chat-item")
+    employee.locator("#message-list .user").filter(has_text=staff_prompt).first.wait_for()
+    check(approvals.value.json() == api(staff, "/api/threads/" + staff_thread + "/approvals"),
+          "Approval list mismatch across workbenches")
     employee.close()
+    verify_turn(staff, staff_prompt)
+    check(staff.input_value("#prompt-input") == draft, "Independent employee login discarded a draft")
+    staff_socket = sockets[staff]
+
+    print("Checking two employees in one project and selective revocation", flush=True)
+    peer = login(*account(), 1010, 710)
+    grant(project, project_name, peer)
+    create(peer, "thread", "协作-" + secrets.token_hex(4))
+    peer_prompt = send(peer)
+    peer_socket = sockets[peer]
+    peer_thread = api(peer, "/api/threads")[0]["id"]
+    for member, own, foreign in [(staff, staff_thread, peer_thread), (peer, peer_thread, staff_thread)]:
+        check([row["id"] for row in api(member, "/api/threads")] == [own], "Private history leaked")
+        api(member, "/api/threads/" + foreign, status=403)
+    check(not staff_socket.is_closed(), "Employee WebSocket closed before revocation")
+    revoke(access)
+    check(staff_socket.is_closed() and not peer_socket.is_closed(), "Wrong WebSocket revoked")
+    verify_turn(peer, peer_prompt)
+    peer.reload()
+    verify_turn(peer, peer_prompt)
+
+    print("Checking project switching, idle revocation and logout", flush=True)
+    title = "授权-" + secrets.token_hex(4)
+    create(admin, "project", title)
+    empty = next(w["id"] for w in api(admin, "/api/workspaces") if w["name"] == title)
+    check(not admin.locator("#messages").text_content(), "Previous project still visible")
+    admin.locator("#project-list button").filter(has_text=project_name).click()
+    verify_turn(admin, prompt)
+    revoke(grant(empty, title))
     admin.click("#logout-button")
     admin.wait_for_selector("#login-username")
     check(admin.locator("#messages").text_content() == "", "Content retained after logout")
     check(api(staff, "/api/me")["user"]["id"] == uid, "Logout affected another account")
+
+    print("Checking logout and identity changes across tabs in one browser context", flush=True)
+    peer.fill("#prompt-input", secrets.token_hex(16))
+    other = peer.context.new_page()
+    other.goto(origin)
+    verify_turn(other, peer_prompt)
+    other.click("#logout-button")
+    peer.wait_for_selector("#login-username")
+    check(not peer.input_value("#prompt-input"), "Draft retained after logout")
+    peer.reload()
+    peer.wait_for_selector("#login-username")
+    sign_in(other, name, secret, "#workbench")
+    peer.wait_for_selector("#workbench")
+    check(api(peer, "/api/me")["user"]["id"] == uid, "Changed identity not recognized")
+    check(not peer.locator("#messages").text_content() and not peer.input_value("#prompt-input"),
+          "Previous account content still visible")
     check(not errors, "JavaScript errors detected")
 
 

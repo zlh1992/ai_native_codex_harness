@@ -97,6 +97,10 @@ function perform(action, target = 'notice') {
 
 function remember() {
   resume = session && { user: session.user.id, project: project?.id, thread: thread?.id };
+  // Keep an unsent draft only in this tab while the same session is rechecked.
+  if (resume && thread && !sending && $('prompt-input').value) {
+    resume.draft = { text: $('prompt-input').value, pending, csrf: session.csrfToken };
+  }
 }
 
 // With no selected thread there is no subscription to signal revocation.
@@ -142,6 +146,13 @@ async function connect(restore = null) {
   $('gate').hidden = true;
   $('workbench').hidden = false;
   await chooseProject(rows.find(p => p.id === previous?.project) || rows.find(p => !p.archived) || rows[0], previous?.thread);
+  const draft = previous?.draft;
+  if (draft && session?.csrfToken === draft.csrf && project?.id === previous.project &&
+      thread?.id === previous.thread && !$('composer').hidden && !$('prompt-input').value) {
+    $('prompt-input').value = draft.text;
+    pending = draft.pending;
+    updateSend();
+  }
 }
 
 function list(id, rows, field, choose) {
@@ -180,6 +191,7 @@ function select(id, key) {
 }
 
 async function chooseProject(row, previous) {
+  if (thread && !previous && project?.id === row?.id) return;
   invalidate();
   project = row;
   $('new-thread').disabled = !project;
@@ -225,6 +237,7 @@ function render(detail) {
 }
 
 async function chooseThread(row) {
+  if (thread?.id === row.id) return drawer(false);
   invalidate();
   thread = row;
   drawer(false);
