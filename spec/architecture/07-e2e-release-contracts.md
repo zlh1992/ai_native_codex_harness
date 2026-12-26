@@ -233,4 +233,6 @@ HTTP E2E 使用隔离临时数据库、临时项目目录和协议兼容 fake ap
 
 现有 `npm run gate` 持续覆盖浏览器及后端。手机交付还应验证 iOS 的入口规则、模拟器编译与 iPhoneOS 无签名 Release 编译，Android 的 JVM 测试、APK 打包，以及浏览器二维码与客户端解码的互通。发布前用真机走一遍扫码、拒绝非本站页面、登录、附件上传下载、流式回复、锁屏恢复、注销和更换站点。自动构建不得带生产签名或触发商店上传。操作见 [iOS](../../docs/MOBILE_IOS.md) 及 [Android](../../docs/MOBILE_ANDROID.md)。
 
-手机模拟器回归使用本地临时 CA、仅监听回环的 HTTPS 入口和独立 Portal。测试账号和数据库每次重新生成。iPhone 通过 XCUITest，Android 通过专用测试构建驱动原生入口及 WebView。必须核对角色登录、项目与对话选择、模型协议夹具回复、退出和服务端单次入队及历史。测试信任只在新建模拟器或专用测试包中生效，不得改变普通 debug 或 release 的 TLS 规则。真机和正式签名仍需单独验收。
+手机模拟器回归使用本地临时 CA、仅监听回环的 HTTPS 入口和独立 Portal。测试账号和数据库每次重新生成。iPhone 通过 XCUITest 验证原生连接与清除，用宿主 XCTest 验证真实 WKWebView 会话。Android 通过专用测试构建驱动原生入口及 WebView。必须核对角色登录、项目与对话选择、模型协议夹具回复、退出和服务端单次入队及历史。测试信任只在新建模拟器或专用测试包中生效，不得改变普通 debug 或 release 的 TLS 规则。真机和正式签名仍需单独验收。
+
+老板手机对话的恢复不得依赖隐藏文件面板的目录读取，切回桌面宽度必须加载当前项目的文件列表。用 Chrome 和 WebKit 执行 `test/live/boss-mobile.py` 验证这两条行为。后端文件沙箱约束保持不变。

@@ -21,7 +21,7 @@ const host = '127.0.0.1';
 const user = 'owner', password = randomBytes(10).toString('hex');
 const project = 'MobileProject', chat = 'MobileChat';
 let portal, proxy, runner, stage = 'TLS';
-let loggedIn = false, accepted = 0, loggedOut = false;
+let loginPage = false, loggedIn = false, accepted = 0, loggedOut = false;
 
 function certificates() {
   // A one-day CA confined to the emulator and a separate IP-SAN server leaf.
@@ -93,6 +93,7 @@ async function start() {
     if (req.headers.host !== '127.0.0.1:8443') { res.writeHead(421).end(); return; }
     const up = request({ hostname: host, port, method: req.method, path: req.url,
       headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-for': host } }, response => {
+      if (req.method === 'GET' && req.url === '/boss/login' && response.statusCode === 200) loginPage = true;
       if (req.method === 'POST' && response.statusCode === 200) {
         if (req.url === '/api/boss/login') loggedIn = true;
         if (req.url === '/api/chats/' + thread.id + '/queue') accepted++;
@@ -110,11 +111,10 @@ async function start() {
   stage = platform + ' UI';
   runner = spawn('bash', ['mobile/' + platform + '/scripts/e2e.sh'], { stdio: 'inherit', env: {
     ...process.env, MOBILE_E2E_CA: file('ca.pem'), MOBILE_E2E_USER: user, MOBILE_E2E_PASSWORD: password,
-    MOBILE_E2E_PROJECT: project, MOBILE_E2E_CHAT: chat,
   } });
   const [code] = await once(runner, 'exit');
-  console.log('Portal receipts', { loggedIn, accepted, loggedOut });
-  if (code !== 0 || !loggedIn || accepted !== 1 || !loggedOut) throw Error();
+  console.log('Portal receipts', { loginPage, loggedIn, accepted, loggedOut });
+  if (code !== 0 || !loginPage || !loggedIn || accepted !== 1 || !loggedOut) throw Error();
   await api('/api/boss/login', { username: user, password });
   csrf = (await api('/api/me')).csrfToken;
   const { messages } = await api('/api/chats/' + thread.id);

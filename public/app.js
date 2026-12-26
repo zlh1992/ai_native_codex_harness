@@ -11,6 +11,7 @@ import { configureEmployeeSession, saveEmployeeSession, clearEmployeeSession, se
 
 const bossWorkbench = location.pathname === '/boss/workbench' || new URLSearchParams(location.search).get('workbench') === '1';
 document.body.classList.toggle('boss-workbench', bossWorkbench);
+const phoneLayout = bossWorkbench ? matchMedia(mobileWidth) : null;
 configureEmployeeSession(!bossWorkbench);
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -440,7 +441,7 @@ async function selectProject(project, clearChat = true, { confirmed = false, fro
   renderProjects();
   $('#project-kicker').textContent = project.username ? `${project.username.toUpperCase()} / ${project.slug}` : project.slug;
   $('#chat-title').textContent = state.selectedChat?.title || project.name;
-  await Promise.all([loadChats(), loadFiles(), refreshUsage()]);
+  await Promise.all([loadChats(), loadFiles({ background: true }), refreshUsage()]);
   if (!projectClock.current(selection)) return false;
   if (clearChat && chatClock.current(chatSelection)) { renderMessages([]); await refreshChatMemory(); }
   if (clearChat) saveLocation();
@@ -854,7 +855,7 @@ async function resumePersistedTurn(chatData) {
           state.eventCursors.set(entry.chatId, Number(fresh.latestEventId || entry.lastEventId || 0));
           renderMessages(fresh.messages, true); renderActivity(); setComposer(true); await refreshTurnInsights();
           if (['queued', 'starting', 'running'].includes(fresh.latestTurnRun?.status)) await resumePersistedTurn(fresh);
-          await Promise.all([loadChats(), loadTasks(), loadFiles(), refreshUsage()]);
+          await Promise.all([loadChats(), loadTasks(), loadFiles({ background: true }), refreshUsage()]);
         } catch { /* access may have been revoked while the turn drained */ }
       }
       state.queueRuns.delete(entry.chatId);
@@ -945,8 +946,8 @@ async function submitQueuedInput() {
 }
 
 
-async function loadFiles() {
-  if (!state.selectedProject) return;
+async function loadFiles({ background = false } = {}) {
+  if (!state.selectedProject || (background && phoneLayout?.matches)) return;
   const projectId = state.selectedProject.id; const selection = projectClock.version;
   const data = await api(`/api/projects/${projectId}/tree`);
   if (!projectClock.current(selection) || state.selectedProject?.id !== projectId) return;
@@ -1175,6 +1176,11 @@ async function confirmLeaveEditor() {
   dialog.returnValue = 'cancel'; dialog.showModal();
   return new Promise(resolve => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'discard'), { once: true }); });
 }
+
+// A hidden file tree must not block restoring an authorized phone chat.
+phoneLayout?.addEventListener('change', event => {
+  if (!event.matches && state.selectedProject) loadFiles().catch(error => toast(error.message, 'error'));
+});
 
 function saveLocation(replace = false) {
   if (!state.me || state.navigating) return;

@@ -27,6 +27,7 @@ targets:
     scheme:
       gatherCoverageData: false
       testTargets:
+        - HarnessIntegrationTests
         - HarnessUITests
   HarnessUITests:
     type: bundle.ui-testing
@@ -39,4 +40,16 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: cc.winy.harness.boss.uitests
         TEST_TARGET_NAME: Harness
+        TARGETED_DEVICE_FAMILY: "1"
+
+  HarnessIntegrationTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [IntegrationTests]
+    dependencies:
+      - target: Harness
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: cc.winy.harness.boss.integrationtests
         TARGETED_DEVICE_FAMILY: "1"

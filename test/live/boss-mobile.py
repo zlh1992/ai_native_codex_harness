@@ -121,8 +121,18 @@ def verify(page, origin, password, fixture):
         element('#send-button').click()
         reply = element('.message.assistant .message-body').filter(has_text='手机消息验收')
         expect(reply.last).to_be_visible(timeout=15000)
+        # The phone layout has no file pane. A missing desktop file sandbox
+        # must not prevent restoring the conversation after a WebView reload.
+        tree = '**/api/projects/*/tree'
+        hidden_requests = []
+        def unavailable(route):
+            hidden_requests.append(True)
+            route.fulfill(status=501, json={'error': {'code': 'FILE_SANDBOX_UNAVAILABLE'}})
+        page.route(tree, unavailable)
         page.reload()
         expect(reply.last).to_be_visible()
+        page.unroute(tree, unavailable)
+        assert not hidden_requests, 'Mobile chat requested the hidden file tree'
         element('#phone-open-tools').tap()
         element('#phone-tools [data-tab=find]').tap()
         message_search = element('#phone-tools input[type=search]')
@@ -205,6 +215,7 @@ def verify(page, origin, password, fixture):
     expect(element('#mobile-nav')).to_be_hidden()
     expect(picker).to_be_hidden()
     expect(element('.files-panel')).to_be_visible()
+    expect(element('#file-tree .file-entry').first).to_be_visible()
     expect(element('.project-rail')).to_be_visible()
     expect(element('.topbar #model-select')).to_have_value(chosen)
     expect(element('#prompt-input')).to_have_value('mobile draft')

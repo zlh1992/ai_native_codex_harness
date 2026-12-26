@@ -25,12 +25,13 @@ trap 'exit 130' INT TERM
 xcodegen generate
 # Use a dedicated device, never the user's booted simulator or the Mac's trust store.
 device="$(xcrun simctl create "Harness-E2E-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max)"
-xcrun simctl bootstatus "$device" -b
+xcrun simctl boot "$device"
 openssl x509 -in "$MOBILE_E2E_CA" -outform DER -out "$temp/ca.der"
-xcrun simctl keychain "$device" add-root-cert "$temp/ca.der"
 destination="platform=iOS Simulator,id=$device"
 xcodebuild -quiet -project Harness.xcodeproj -scheme Harness -configuration Debug \
   -destination "$destination" -derivedDataPath "$temp/build" build-for-testing
+xcrun simctl bootstatus "$device"
+xcrun simctl keychain "$device" add-root-cert "$temp/ca.der"
 
 # Do not retain automatic recordings, screenshots or failure attachments.
 runfile="$(python3 - "$temp/build/Build/Products" <<'PY'
@@ -42,9 +43,10 @@ if "TestConfigurations" in data:
     targets = [t for c in data["TestConfigurations"] for t in c["TestTargets"]]
 else:
     targets = [t for t in data.values() if isinstance(t, dict) and "TestBundlePath" in t]
-if len(targets) != 1 or "HarnessUITests" not in targets[0].get("TestBundlePath", ""):
-    raise SystemExit("Expected one UI test target")
-targets[0].update(SystemAttachmentLifetime="keepNever", UserAttachmentLifetime="keepNever")
+if sorted(Path(t["TestBundlePath"]).stem for t in targets) != ["HarnessIntegrationTests", "HarnessUITests"]:
+    raise SystemExit("Expected integration and UI test targets")
+for target in targets:
+    target.update(SystemAttachmentLifetime="keepNever", UserAttachmentLifetime="keepNever")
 path.write_bytes(plistlib.dumps(data))
 print(path)
 PY
@@ -54,18 +56,16 @@ PY
 # generated project, command arguments or app launch arguments. Allow only stage names on CI.
 (
   export TEST_RUNNER_MOBILE_E2E_USER="$account" TEST_RUNNER_MOBILE_E2E_PASSWORD="$passphrase"
-  export TEST_RUNNER_MOBILE_E2E_PROJECT="${MOBILE_E2E_PROJECT:-MobileProject}"
-  export TEST_RUNNER_MOBILE_E2E_CHAT="${MOBILE_E2E_CHAT:-MobileChat}"
   xcodebuild test-without-building -xctestrun "$runfile" -destination "$destination" \
     -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$temp/portal.xcresult"
-) 2>&1 | awk 'match($0, /HARNESS_UI:(setup|login|workbench|compose|reply|logout|disconnect)/) {
+) 2>&1 | awk 'match($0, /HARNESS_UI:(setup|host|login|reload|unavailable|workbench|compose|reply|logout|disconnect)/) {
     print substr($0, RSTART, RLENGTH); fflush()
 }
-match($0, /PortalTests[.]swift:[0-9]+/) { print substr($0, RSTART, RLENGTH); fflush() }'
+match($0, /(PortalTests|SessionTests)[.]swift:[0-9]+/) { print substr($0, RSTART, RLENGTH); fflush() }'
 xcrun xcresulttool get test-results summary --path "$temp/portal.xcresult" | python3 -c '
 import json,sys
 data=json.load(sys.stdin)
-if data.get("passedTests") != 1 or data.get("failedTests") != 0:
-    raise SystemExit("Expected one passing iOS UI test")
+if data.get("passedTests") != 2 or data.get("failedTests") != 0:
+    raise SystemExit("Expected two passing iOS simulator tests")
 print("iOS E2E passed: setup, boss login, project, chat, fixture reply, logout, disconnect")
 '

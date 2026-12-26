@@ -67,3 +67,5 @@ MOBILE_ALLOW_UPLOAD=YES bash mobile/ios/scripts/release.sh upload
 ## 自动编译
 
 [移动端工作流](../.github/workflows/mobile.yml) 在 macOS 26 上生成工程、编译模拟器应用，并用真实设备 SDK 编译未签名的 Release 配置。该任务无开发者账号权限，成功后仍须在获授权的环境中按上述步骤归档和上传。
+
+运行 `node mobile/e2e.mjs ios` 可另外执行端到端测试。需安装 Node 依赖、OpenSSL、XcodeGen、Xcode 26 和兼容的 iOS 模拟器运行时。脚本新建独立 iPhone 模拟器，仅向该设备导入临时测试 CA，用原生界面测试验证连接和清除，用宿主测试在应用实际的 WKWebView 中验证登录、项目和对话、收发、刷新和退出，完成后删除测试设备。测试不使用真实账号和签名证书。
