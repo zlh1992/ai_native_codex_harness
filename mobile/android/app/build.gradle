@@ -12,6 +12,19 @@ android {
         versionCode 1
         versionName '1.0.0'
     }
+    // Opt-in only. Neither the runner nor the loopback CA belongs to debug or release.
+    if (project.findProperty('mobileE2e') == 'true') {
+        buildTypes {
+            e2e {
+                initWith debug
+                applicationIdSuffix '.e2e'
+            }
+        }
+        testBuildType 'e2e'
+        defaultConfig.testInstrumentationRunner = 'cc.winy.harness.boss.PortalE2e'
+        sourceSets.e2e.res.srcDir(project.layout.buildDirectory.dir('mobile-e2e/res'))
+        sourceSets.androidTest.java.srcDir('src/mobileE2eTest/java')
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

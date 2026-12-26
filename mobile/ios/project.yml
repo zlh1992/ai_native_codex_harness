@@ -26,3 +26,17 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     scheme:
       gatherCoverageData: false
+      testTargets:
+        - HarnessUITests
+  HarnessUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Harness
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: cc.winy.harness.boss.uitests
+        TEST_TARGET_NAME: Harness
+        TARGETED_DEVICE_FAMILY: "1"
