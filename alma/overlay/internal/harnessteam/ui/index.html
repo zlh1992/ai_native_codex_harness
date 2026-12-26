@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Alma · 团队工作台</title>
+  <link rel="stylesheet" href="/team/style.css">
+  <script type="module" src="/team/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="flower" viewBox="0 0 40 40">
+      <path fill="currentColor" fill-rule="evenodd" d="M20 7C24-5 38 3 32 13C45 14 40 30 29 27C35 39 19 44 17 32C9 42-2 30 8 24C-5 20 2 5 13 12C11 1 18 0 20 7ZM20 15a5 5 0 1 0 0 10a5 5 0 1 0 0-10Z"/>
+    </symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M8 6h10v10"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M9 19H5l-2 2V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3z"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  </svg>
+
+  <main id="gate">
+    <section class="login-panel">
+      <div class="wordmark"><svg aria-hidden="true"><use href="#flower"/></svg>Alma</div>
+      <h1>团队工作台</h1>
+      <form id="login-form" method="post" hidden>
+        <label for="login-username">用户名</label>
+        <input id="login-username" autocomplete="username" required autocapitalize="none" spellcheck="false">
+        <label for="login-password">密码</label>
+        <input id="login-password" type="password" autocomplete="current-password" required>
+        <button class="primary" type="submit" disabled>登录<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+      </form>
+      <p id="gate-status" role="status">正在验证登录状态…</p>
+      <button id="retry" class="primary" hidden>重新连接</button>
+    </section>
+  </main>
+
+  <div id="workbench" hidden>
+    <button id="scrim" aria-label="关闭侧栏" tabindex="-1"></button>
+    <aside id="sidebar" aria-label="团队导航">
+      <div class="wordmark"><svg aria-hidden="true"><use href="#flower"/></svg>Alma<small>团队工作台</small></div>
+      <section class="nav-group">
+        <header><h2>项目</h2><button id="new-project" class="icon" aria-label="新建项目" title="新建项目"><svg><use href="#plus"/></svg></button></header>
+        <div id="project-list"></div>
+      </section>
+      <section class="nav-group threads">
+        <header><h2>对话</h2><button id="new-thread" class="icon" aria-label="新建对话" title="新建对话"><svg><use href="#plus"/></svg></button></header>
+        <div id="thread-list"></div>
+      </section>
+      <footer>
+        <a id="portal" target="_blank" rel="noopener noreferrer">完整工作台 <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a id="admin" target="_blank" rel="noopener noreferrer" href="/boss" hidden>团队管理 <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <small id="login-note" hidden>员工工作台需另行登录</small>
+        <div class="account"><span id="avatar"></span><strong id="identity"></strong><button id="logout-button" class="icon" aria-label="退出登录" title="退出登录"><svg><use href="#exit"/></svg></button></div>
+      </footer>
+    </aside>
+    <main id="chat">
+      <header class="topbar">
+        <button class="icon" id="toggle-nav" aria-label="项目与对话" aria-controls="sidebar" aria-expanded="false"><svg><use href="#menu"/></svg></button>
+        <div class="titles"><small id="project-name"></small><h1 id="thread-title">工作台</h1></div>
+        <span id="status" role="status"></span>
+      </header>
+      <div id="empty">
+        <svg aria-hidden="true"><use href="#flower"/></svg>
+        <h2 id="empty-title"></h2>
+        <button class="primary" id="start"></button>
+      </div>
+      <section id="messages" aria-label="对话记录" tabindex="0" hidden></section>
+      <div id="notice" role="alert"></div>
+      <form id="composer" method="post" hidden>
+        <textarea id="prompt-input" rows="2" maxlength="100000" placeholder="输入消息…" aria-label="消息" required></textarea>
+        <button type="submit" id="send-button" class="primary" disabled>发送<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+      </form>
+    </main>
+  </div>
+
+  <dialog id="create" aria-labelledby="create-title">
+    <form method="post" id="create-form">
+      <h2 id="create-title"></h2>
+      <label id="create-label" for="create-name"></label>
+      <input id="create-name" required autocomplete="off">
+      <p role="alert" id="create-error"></p>
+      <div class="dialog-actions"><button type="button" id="cancel">取消</button><button class="primary" type="submit">创建</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # Codex Harness Remote
 
+本分支加入 [Alma 团队工作台](docs/ALMA_TEAM.md)。执行 `npm run build:alma`、`npm run test:alma` 可在独立本地环境中验证账号、项目、对话和共享撤权。启动本分支 Portal 后执行 `npm run start:alma`。
+
 把这台 Mac 上已经登录的 Codex 变成一个有账号、权限隔离、项目文件管理和超级管理员驾驶舱的公网 Web 工作台。后端直接使用 `codex app-server` 的 stdio JSON-RPC，不使用 ACP，也不把 app-server 的实验性 WebSocket 暴露到公网。
 
 ```text

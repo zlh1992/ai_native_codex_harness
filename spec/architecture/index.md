@@ -21,6 +21,8 @@
 | [09 多人 Work Graph](09-human-work-graph.md) | 真实员工 DAG、自动共享、交付审核与持久调度如何闭环？ |
 | [10 老板隐私项目与本地引擎](10-local-private-projects.md) | 不可分享项目、本地 DSH、项目记忆及审批/搜索例外如何隔离？ |
 
+另见 [Alma 团队模式](11-alma-team.md) 及其 [端到端验收](07-e2e-release-contracts.md#alma-团队模式)。
+
 ## 已接受的核心决策
 
 1. 项目是内容 ACL 与共享事实边界。

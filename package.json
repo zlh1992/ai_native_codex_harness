@@ -14,7 +14,10 @@
     "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "test:e2e": "node --test --test-concurrency=1 test/e2e/*.test.mjs",
     "check": "for file in src/*.mjs public/*.js test/*.mjs test/*/*.mjs; do node --check \"$file\" || exit 1; done && bash -n bin/*.sh && npm test",
-    "gate": "npm run check && npm run test:e2e"
+    "gate": "npm run check && npm run test:e2e",
+    "build:alma": "bash alma/build.sh",
+    "test:alma": "node --test alma/team.test.mjs",
+    "start:alma": ".tools/alma-server team"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.0.1",

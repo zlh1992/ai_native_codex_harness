@@ -1,0 +1,13 @@
+--- a/cmd/alma-server/main.go
++++ b/cmd/alma-server/main.go
+@@ -37,0 +38 @@
++	"github.com/yetone/alma/server-go/internal/harnessteam"
+@@ -322,0 +324,8 @@
++	// Select the team trust boundary before starting any personal service.
++	if len(os.Args) > 1 && os.Args[1] == "team" {
++		if err := harnessteam.Run(os.Args[2:]); err != nil {
++			log.Fatal(err)
++		}
++		return
++	}
++

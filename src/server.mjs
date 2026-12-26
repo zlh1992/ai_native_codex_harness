@@ -654,6 +654,20 @@ async function route(req, res) {
     return;
   }
 
+  if (req.method === 'GET' && pathname === '/api/team/catalog') {
+    // One synchronous snapshot. Never join on projectId alone after a re-grant.
+    const projects = db.listProjectsForUser(session.user.id);
+    const access = new Map(projects.map(p => [p.id, p.accessId]));
+    const chats = db.listChats({ userId: session.user.id })
+      .filter(c => c.projectAccessId && access.get(c.projectId) === c.projectAccessId);
+    sendJson(res, 200, {
+      projects: projects.map(({ id, name, archived, projectType, accessKind, createdAt, updatedAt }) =>
+        ({ id, name, archived, projectType, accessKind, createdAt, updatedAt })),
+      chats: chats.map(({ id, projectId, title, status, fastMode, preferredModel, preferredEffort, createdAt, updatedAt }) =>
+        ({ id, projectId, title, status, fastMode, preferredModel, preferredEffort, createdAt, updatedAt })),
+    }, config);
+    return;
+  }
   if (req.method === 'GET' && pathname === '/api/projects') {
     sendJson(res, 200, { projects: db.listProjectsForUser(session.user.id).map(projectPayload) }, config);
     return;
@@ -1095,6 +1109,12 @@ async function route(req, res) {
     invariant(!run || (run.chatId === chat.id && run.userId === session.user.id), 403, 'TURN_FORBIDDEN', '运行记录不属于此对话。');
     const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
     sendJson(res, 200, run ? { runId: run.id, ...codex.toolDetails.list(chat.id, run.id, after) } : { runId: null, items: [], cursor: 0, hasMore: false }, config);
+    return;
+  }
+  match = pathname.match(/^\/api\/chats\/([^/]+)\/cursor$/);
+  if (match && req.method === 'GET') {
+    const chat = chatFor(session, match[1]);
+    sendJson(res, 200, { event: db.getLatestTurnEventId(chat.id), status: chat.status, updatedAt: chat.updatedAt }, config);
     return;
   }
   match = pathname.match(/^\/api\/chats\/([^/]+)\/events$/);
